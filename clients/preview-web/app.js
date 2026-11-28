@@ -18,7 +18,12 @@
   var actions = null;
   var ws = null;
   var selection = null; // {type:"control",path} | {type:"device",serial}
-  var renderTimer = null;
+  var renderPending = false; // a batched render is scheduled (rAF, with a timer fallback)
+  var renderRaf = null, renderFallback = null;
+  // DS-131 latency probe: ws event times are collected here and stamped with the
+  // DOM/paint time of the render they caused (window.__latLog, read by the
+  // ds131_perf.py harness; absent = zero overhead).
+  var pendingEventTimes = [];
 
   function apiBase() { return "http://127.0.0.1:" + port; }
 
@@ -71,6 +76,7 @@
       }
       if (msg.op === "preview.frame") { handleFrame(msg); return; }
       if (msg.op === "event") { if (window.WSDEBUG) { console.log("ws event", msg.path, JSON.stringify(msg.value)); }
+        pendingEventTimes.push(performance.now());
         if (msg.path && Object.prototype.hasOwnProperty.call(msg, "value")) {
           setPath(state, msg.path, msg.value);
         }
@@ -246,8 +252,32 @@
     return out;
   }
 
+  // DS-131: the deck SVG is rebuilt only when something it draws changed —
+  // the device set (placement), the base orientation, the drawn control values
+  // (faders/knobs/dial/rollers + their leds) or the placement matrix. Anything
+  // else (panel images, bindings, plugin metadata, unrelated controls) skips
+  // the whole rebuild, which is what forced a re-layout per event before.
+  var lastDeckSig = null;
+  function deckSignature() {
+    var c = state.controls || {};
+    return devicesSignature() + "|" + baseOrientation() + "|" + Object.keys(MATRIX).length +
+      "|" + JSON.stringify([c.faders, c.knobs, c.dial, c.rollers]);
+  }
+
   function renderDeck() {
+    var sig = deckSignature();
+    if (sig === lastDeckSig) { return; }
+    lastDeckSig = sig;
     var svg = document.getElementById("deck");
+    // DS-131: harvest the streamed <image> elements before clearing the SVG and
+    // re-attach them to the rebuilt modules — the element (with its href and
+    // decoded bitmap) survives the re-render, so a screen can never go blank
+    // (or re-decode) because the deck map was re-drawn.
+    var reuseImgs = {};
+    Array.prototype.forEach.call(svg.querySelectorAll("g.module"), function (g) {
+      var s = g.getAttribute("data-serial");
+      if (s) { reuseImgs[s] = g.querySelectorAll("image.frameshot"); }
+    });
     while (svg.firstChild) { svg.removeChild(svg.firstChild); }
     var orientation = baseOrientation();
     var vertical = orientation === "vertical";
@@ -260,8 +290,9 @@
     svg.setAttribute("viewBox", "0 0 " + W + " " + H);
     var OX = M * U + GAP, OY = M * U + GAP;
 
-    // DS-127: hubdeck gradients (DeckView.tsx Defs) — dark board, bevelled module
-    // bodies, recessed trays. Pure SVG defs, no deps.
+    // DS-127/DS-132: hubdeck gradients (hubdeck-upstream DeckView.tsx Defs) —
+    // dark board, bevelled module bodies, gloss/dome over glass, knurled
+    // metal, recessed trays. Pure SVG defs, no deps.
     var defs = svgEl("defs", {}, svg);
     function lingrad(id, stops, x1, y1, x2, y2) {
       var g = svgEl("linearGradient", { id: id, x1: x1, y1: y1, x2: x2, y2: y2 }, defs);
@@ -269,133 +300,316 @@
         svgEl("stop", { offset: s[0], "stop-color": s[1], "stop-opacity": s[2] === undefined ? 1 : s[2] }, g);
       });
     }
+    function radgrad(id, cx, cy, r, stops) {
+      var g = svgEl("radialGradient", { id: id, cx: cx, cy: cy, r: r }, defs);
+      stops.forEach(function (s) {
+        svgEl("stop", { offset: s[0], "stop-color": s[1], "stop-opacity": s[2] === undefined ? 1 : s[2] }, g);
+      });
+    }
     lingrad("ds-board", [[0, "#25242c"], [1, "#121116"]], 0, 0, 0, 1);
     lingrad("ds-bevel", [[0, "#34343c"], [0.35, "#16161a"], [1, "#060607"]], 0, 0, 0, 1);
     lingrad("ds-mod", [[0, "#1b1b20"], [1, "#111115"]], 0, 0, 0, 1);
+    lingrad("ds-gloss", [[0, "#ffffff", 0.1], [0.35, "#ffffff", 0.02], [0.36, "#ffffff", 0], [1, "#ffffff", 0]], 0, 0, 1, 1);
     lingrad("ds-hl", [[0, "#ffffff", 0.16], [0.3, "#ffffff", 0.04], [1, "#ffffff", 0.015]], 0, 0, 0, 1);
     lingrad("ds-recess", [[0, "#000000", 0.9], [0.5, "#000000", 0.3], [1, "#ffffff", 0.09]], 0, 0, 0, 1);
     lingrad("ds-cyl", [[0, "#040405"], [0.2, "#2c2b33"], [0.4, "#72717d"], [0.56, "#3b3a43"], [1, "#040405"]], 0, 0, 0, 1);
     lingrad("ds-thumb", [[0, "#4a4954"], [0.5, "#24232b"], [1, "#15141a"]], 0, 0, 0, 1);
-    var knobg = svgEl("radialGradient", { id: "ds-knob", cx: 0.38, cy: 0.3, r: 0.8 }, defs);
-    [[0, "#55545f"], [0.55, "#26252d"], [1, "#0f0f13"]].forEach(function (s) {
-      svgEl("stop", { offset: s[0], "stop-color": s[1] }, knobg);
-    });
+    lingrad("ds-knurl", [[0, "#5a5a63"], [0.3, "#1e1e23"], [0.55, "#3c3c44"], [1, "#0c0c0e"]], 0, 0, 1, 1);
+    lingrad("ds-accent", [[0, "#c9c9d2", 0.2], [0.5, "#d6d6de", 0.75], [1, "#c9c9d2", 0.2]], 0, 0, 0, 1);
+    lingrad("ds-capside", [[0, "#1a1a1f"], [1, "#020203"]], 0, 0, 1, 1);
+    lingrad("ds-matte", [[0, "#ffffff", 0.035], [1, "#ffffff", 0]], 0, 0, 0, 1);
+    lingrad("ds-sheen", [[0, "#ffffff", 0.09], [0.45, "#ffffff", 0]], 0, 0, 1, 1);
+    radgrad("ds-knob", 0.38, 0.3, 0.8, [[0, "#55545f"], [0.55, "#26252d"], [1, "#0f0f13"]]);
+    radgrad("ds-cap", 0.42, 0.36, 0.72, [[0, "#34333c"], [1, "#17161c"]]);
+    radgrad("ds-bezel", 0.4, 0.3, 0.8, [[0, "#2a2a30"], [0.55, "#0d0d10"], [1, "#050506"]]);
+    radgrad("ds-scr", 0.5, 0.4, 0.62, [[0, "#1a1524"], [1, "#050408"]]);
+    radgrad("ds-dome", 0.42, 0.18, 0.75, [[0, "#ffffff", 0.2], [0.45, "#ffffff", 0.04], [1, "#ffffff", 0]]);
+    radgrad("ds-vign", 0.5, 0.5, 0.72, [[0.62, "#000000", 0], [1, "#000000", 0.55]]);
+    // soft shadow filter for the static slab only (module caps use stacked
+    // rects, so a moving cap never re-runs a blur)
+    var filt = svgEl("filter", { id: "ds-soft", x: "-50%", y: "-50%", width: "200%", height: "200%" }, defs);
+    svgEl("feGaussianBlur", { stdDeviation: 3 }, filt);
+    var filtB = svgEl("filter", { id: "ds-blur", x: "-25%", y: "-25%", width: "150%", height: "150%" }, defs);
+    svgEl("feGaussianBlur", { stdDeviation: 19 }, filtB);
+    // clip for the dial's round screen (userSpaceOnUse in the module-local frame)
+    var dclip = svgEl("clipPath", { id: "ds-dclip" }, defs);
+    svgEl("circle", { cx: 100, cy: 100, r: 50 }, dclip);
+    // clip for a fader cap's ribbed front face (36x24 at the cap origin)
+    var fclip = svgEl("clipPath", { id: "ds-fclip" }, defs);
+    svgEl("rect", { x: 0, y: 0, width: 36, height: 24, rx: 8 }, fclip);
 
+    // ---- base slab -------------------------------------------------------------
+    // DS-132: hubdeck board — drop shadow, rim highlight, fine grid, and a
+    // connector dot at every perimeter cell that has a matrix entry (the
+    // physical connectors of the base, as drawn in deck-map.svg); the dot at
+    // a placed module's own connector cell is drawn on top in accent color.
+    var occupied = {};
+    var placed0 = solvePlacement(state.devices || {}, orientation);
+    placed0.forEach(function (p) {
+      if (p.unplaced) { return; }
+      var e = MATRIX[p.d.kind + "@" + (p.d.slot || "")];
+      if (e && typeof e.col === "number" && typeof e.row === "number") {
+        var cc = vertical ? e.row : e.col, cr = vertical ? e.col : e.row;
+        occupied[cc + "," + cr] = true;
+      }
+    });
     var slab = svgEl("g", { "class": "base" }, svg);
+    svgEl("rect", { x: OX - 14, y: OY - 8, width: cols * U - GAP + 28, height: rows * U - GAP + 24, rx: 30, fill: "#000", opacity: 0.55, filter: "url(#ds-blur)" }, slab);
     svgEl("rect", { x: OX, y: OY, width: cols * U - GAP, height: rows * U - GAP, rx: 18, "class": "slab", fill: "url(#ds-board)" }, slab);
+    svgEl("rect", { x: OX + 1.5, y: OY + 1.5, width: cols * U - GAP - 3, height: rows * U - GAP - 3, rx: 16.5, fill: "none", stroke: "rgba(255,255,255,0.4)", "stroke-width": 0.7 }, slab);
     for (var gy = 0; gy < rows; gy++) for (var gx = 0; gx < cols; gx++)
       svgEl("rect", { x: OX + gx * U, y: OY + gy * U, width: CELL, height: CELL, "class": "gridcell" }, slab);
+    // connector dots: every (col,row) the placement matrix maps a module to.
+    // Free connectors are drawn under the modules; a connector under a placed
+    // module is re-drawn on top in accent color (the module is plugged in).
+    var connCells = {};
+    Object.keys(MATRIX).forEach(function (k) {
+      var e = MATRIX[k];
+      if (!e || typeof e.col !== "number" || typeof e.row !== "number") { return; }
+      var cc = vertical ? e.row : e.col, cr = vertical ? e.col : e.row;
+      connCells[cc + "," + cr] = true;
+    });
+    function connDot(key, onTop) {
+      var parts = key.split(","), cc = +parts[0], cr = +parts[1];
+      if (cc < 0 || cc >= cols || cr < 0 || cr >= rows) { return; }
+      if ((occupied[key] ? true : false) !== onTop) { return; }
+      svgEl("circle", {
+        cx: OX + cc * U + CELL / 2, cy: OY + cr * U + CELL / 2, r: 6,
+        "class": "conn-dot" + (occupied[key] ? " occupied" : "")
+      }, onTop ? svg : slab);
+    }
+    Object.keys(connCells).forEach(function (key) { connDot(key, false); });
     svgText(slab, OX + 12, OY + 20, "MasterHub base " + cols + "×" + rows, "slab-label");
 
-    var placed = solvePlacement(state.devices || {}, orientation);
+    var placed = placed0;
     var offDeck = [];
     placed.forEach(function (p) {
       if (p.unplaced) { offDeck.push(p); return; }
-      drawModule(svg, p.d, p.serial, p, FOOTPRINT[p.d.kind] || [2, 1], OX, OY, CELL, GAP);
+      drawModule(svg, p.d, p.serial, p, FOOTPRINT[p.d.kind] || [2, 1], OX, OY, CELL, GAP, reuseImgs[p.serial]);
     });
+    Object.keys(connCells).forEach(function (key) { connDot(key, true); });
     if (offDeck.length) {
       svgText(svg, 12, H - 14, "not on deck: " + offDeck.map(function (p) {
         return p.d.kind + " · slot " + (p.d.slot || "?") + " (" + p.unplaced + ")";
       }).join("   "), "slab-label");
     }
-    applyCachedFrames(); // DS-126: re-apply streamed frames to the fresh <image> elements
+    applyCachedFrames(); // DS-126/DS-131: re-apply streamed frames to the (reused) <image> elements, same synchronous pass
   }
+
+  // DS-132 key-panel geometry (hubdeck DeckView.tsx Keys + the daemon's panel
+  // layout, crates/ds-daemon/src/frames/encode.rs: 480x272 panel, 15 key
+  // windows of 72x72 at these top-left corners, row-major).
+  var PANEL_W = 480, PANEL_H = 272, KEY_TILE = 72;
+  var KEY_WIN_X = [5, 104, 203, 303, 402], KEY_WIN_Y = [1, 101, 199];
+  var KW = 54.5, KH = Math.round(((KW * 75) / 79) * 10) / 10, KGX = 7.6, KGY = 7.6, KP = 0.8;
+  var KGRID_W = 5 * KW + 4 * KGX;
+  var KPANEL_M = 20, KPLATE_H = 18;
+  var KPANEL_H = KPANEL_M + 3 * KH + 2 * KGY + 12 + KPLATE_H + KPANEL_M;
 
   // Draws one module at its grid spot. The body is placed in board space; the
   // content is drawn in the module's own (unrotated) frame inside a rotated group,
   // so e.g. fader caps always travel along the module's long axis.
-  function drawModule(svg, d, serial, p, fp, OX, OY, CELL, GAP) {
+  // `reuseImgs` (DS-131): image elements harvested from the previous render of
+  // this same serial, re-attached instead of re-created so the streamed frame
+  // never blanks across a re-render.
+  // DS-132: module drawings follow the hubdeck reference (DeckView.tsx):
+  // glass key grid, domed dial, wells + knurled knobs, fader tray with ribbed
+  // caps, ribbed rollers with end caps.
+  function drawModule(svg, d, serial, p, fp, OX, OY, CELL, GAP, reuseImgs) {
     var U = CELL + GAP;
     var x = OX + p.col * U, y = OY + p.row * U;
     var w = p.w * CELL + (p.w - 1) * GAP, h = p.h * CELL + (p.h - 1) * GAP;
     var w0 = fp[0] * CELL + (fp[0] - 1) * GAP, h0 = fp[1] * CELL + (fp[1] - 1) * GAP;
     var disc = d.connection === "disconnected";
+    var reimgs = reuseImgs ? Array.prototype.slice.call(reuseImgs) : [];
+    function takeImg() { return reimgs.length ? reimgs.shift() : null; }
+    function armImg(img, attrs, kind) {
+      // DS-131: a reused image keeps its href; a new one is created WITH the
+      // cached href already set — never appended empty, never cleared.
+      Object.keys(attrs).forEach(function (k) { img.setAttribute(k, attrs[k]); });
+      var fc = frameCache[kind];
+      if (fc && img.getAttribute("href") !== fc.href) { img.setAttribute("href", fc.href); }
+      return img;
+    }
     var g = svgEl("g", { "class": "module m-" + d.kind + (disc ? " disconnected" : ""), "data-serial": serial, transform: "translate(" + x + "," + y + ")" }, svg);
-    // DS-127: bevelled dark body (hubdeck ModuleBody): outer bevel rect, black
-    // inner edge, face gradient, thin top highlight — no colored outline. A
-    // disconnected module would get only a subtle red dashed stroke (CSS).
+    // hubdeck ModuleBody: bevelled dark body, black inner edge, face gradient,
+    // top highlight, gloss, and the light-grey accent on one short side
     svgEl("rect", { x: 3, y: 3, width: w - 6, height: h - 6, rx: 17, "class": "body-outer" }, g);
     svgEl("rect", { x: 3.5, y: 3.5, width: w - 7, height: h - 7, rx: 16.5, "class": "body-edge" }, g);
+    svgEl("path", { d: "M" + (w - 5.5) + " 20V" + (h - 20), stroke: "url(#ds-accent)", "stroke-width": 3, "stroke-linecap": "round", fill: "none", "class": "body-accent" }, g);
     svgEl("rect", { x: 8, y: 8, width: w - 16, height: h - 16, rx: 12, "class": "body" }, g);
     svgEl("rect", { x: 8.5, y: 8.5, width: w - 17, height: h - 17, rx: 11.5, "class": "body-hl" }, g);
+    svgEl("rect", { x: 8, y: 8, width: w - 16, height: h - 16, rx: 12, fill: "url(#ds-gloss)", "class": "body-gloss", "pointer-events": "none" }, g);
     svgText(g, 8, 15, d.kind + " · slot " + (d.slot || "?") + " · " + p.rot + "°", "mod-label");
     var inner = svgEl("g", { transform: "translate(" + (w / 2) + "," + (h / 2) + ") rotate(" + (-p.rot) + ") translate(" + (-(w0 / 2)) + "," + (-(h0 / 2)) + ")" }, g);
     var c = state.controls || {};
-    if (d.kind === "keys" || d.kind === "dial") {
-      svgEl("rect", { x: 8, y: 8, width: w0 - 16, height: h0 - 16, rx: 8, "class": "screen" }, inner);
-      var img = svgEl("image", { x: 8, y: 8, width: w0 - 16, height: h0 - 16, "class": "frameshot", preserveAspectRatio: "xMidYMid meet" }, inner);
-      frameTargets[d.kind] = { img: img, sha: null };
-      if (d.kind === "dial") {
-        var dv = c.dial && typeof c.dial.value === "number" ? c.dial.value : 0;
-        var ang = -120 + (dv / 100) * 240;
-        var dc = svgEl("g", { transform: "translate(" + (w0 / 2) + "," + (h0 / 2) + ") rotate(" + ang + ")" }, inner);
-        // DS-126: outline-only dial — stroke ring + tick, transparent fill — so
-        // the streamed dial screen stays visible underneath.
-        svgEl("circle", { cx: 0, cy: 0, r: Math.min(w0, h0) * 0.32, "class": "dial-ring" }, dc);
-        svgEl("rect", { x: -2, y: -Math.min(w0, h0) * 0.32, width: 4, height: Math.min(w0, h0) * 0.13, rx: 2, "class": "dial-tick" }, dc);
+
+    function recess(ix, iy, iw, ih, irx, fill) {
+      svgEl("rect", { x: ix, y: iy, width: iw, height: ih, rx: irx, fill: fill || "#0c0c0f", "class": "tray" }, inner);
+      svgEl("rect", { x: ix + 0.5, y: iy + 0.5, width: iw - 1, height: ih - 1, rx: irx - 0.5, "class": "tray-edge" }, inner);
+    }
+
+    if (d.kind === "keys") {
+      // hubdeck Keys: recessed matte panel, 15 glass keys (each showing its
+      // 72x72 window of the streamed 480x272 panel frame), blank plate below.
+      var KX0 = (w0 - KGRID_W) / 2;
+      var PANEL_Y = (h0 - KPANEL_H) / 2, KY0 = PANEL_Y + KPANEL_M;
+      var PLATE_Y = KY0 + 3 * KH + 2 * KGY + 12;
+      recess(KX0 - KPANEL_M, PANEL_Y, KGRID_W + 2 * KPANEL_M, KPANEL_H, 8, "#0c0c0e");
+      svgEl("rect", { x: KX0 - KPANEL_M + 1, y: PANEL_Y + 1, width: KGRID_W + 2 * KPANEL_M - 2, height: KPANEL_H - 2, rx: 7, fill: "url(#ds-matte)", "pointer-events": "none" }, inner);
+      svgEl("rect", { x: KX0, y: PLATE_Y, width: KGRID_W, height: KPLATE_H, rx: 3, fill: "#0e0e11", stroke: "#000", "stroke-opacity": 0.85, "class": "plate" }, inner);
+      svgEl("rect", { x: KX0 + 1, y: PLATE_Y + KPLATE_H - 5, width: KGRID_W - 2, height: 4, rx: 2, fill: "#fff", opacity: 0.035 }, inner);
+      var keyImgs = [];
+      for (var i = 0; i < 15; i++) {
+        var kx = KX0 + (i % 5) * (KW + KGX), ky = KY0 + Math.floor(i / 5) * (KH + KGY);
+        var kg = svgEl("g", { transform: "translate(" + kx + "," + ky + ")", "class": "key" }, inner);
+        svgEl("rect", { x: 0.5, y: 3.5, width: KW + 2, height: KH + 2, rx: 9, fill: "#000", opacity: 0.55, "class": "key-shadow" }, kg);
+        svgEl("rect", { x: 1.4, y: 2.6, width: KW, height: KH, rx: 8, fill: "url(#ds-capside)", "class": "key-side" }, kg);
+        svgEl("rect", { x: 0, y: 0, width: KW, height: KH, rx: 8, fill: "#060607", "class": "key-cap" }, kg);
+        svgEl("rect", { x: KP, y: KP, width: KW - 2 * KP, height: KH - 2 * KP, rx: 7.4, fill: "#121216", "class": "key-window" }, kg);
+        // this key's 72x72 window of the streamed panel frame, via a nested
+        // svg viewBox slice (hubdeck's mirror approach); the <image> is reused
+        // across re-renders (DS-131) and created with the cached href set
+        var win = svgEl("svg", { x: KP, y: KP, width: KW - 2 * KP, height: KH - 2 * KP, viewBox: KEY_WIN_X[i % 5] + " " + KEY_WIN_Y[Math.floor(i / 5)] + " " + KEY_TILE + " " + KEY_TILE, preserveAspectRatio: "none", "class": "key-slice" }, kg);
+        var img = takeImg() || svgEl("image", { "class": "frameshot" });
+        armImg(img, { x: 0, y: 0, width: PANEL_W, height: PANEL_H, "class": "frameshot" }, "keys");
+        win.appendChild(img);
+        keyImgs.push(img);
+        svgEl("rect", { x: 0, y: 0, width: KW, height: KH, rx: 8, fill: "url(#ds-vign)", "pointer-events": "none" }, kg);
+        svgEl("rect", { x: 0, y: 0, width: KW, height: KH, rx: 8, fill: "url(#ds-dome)", "pointer-events": "none" }, kg);
+        svgEl("rect", { x: 0.5, y: 0.5, width: KW - 1, height: KH - 1, rx: 7.5, fill: "none", stroke: "#fff", "stroke-opacity": 0.28, "stroke-width": 1, "class": "key-rim" }, kg);
+        svgEl("path", { d: "M7 1.1H" + (KW - 7), fill: "none", stroke: "#fff", "stroke-opacity": 0.8, "stroke-width": 1.1, "stroke-linecap": "round", "class": "key-hi" }, kg);
       }
+      frameTargets[d.kind] = { imgs: keyImgs, sha: (frameCache.keys || {}).sha || null };
+    } else if (d.kind === "dial") {
+      // hubdeck Dial: raised pad, knurled turning cylinder, thick glossy bezel,
+      // round screen (the streamed 240x240 frame, clipped) with glass dome.
+      svgEl("rect", { x: 16, y: 16, width: 168, height: 168, rx: 22, fill: "url(#ds-bevel)", "class": "dial-pad" }, inner);
+      svgEl("rect", { x: 16.5, y: 16.5, width: 167, height: 167, rx: 21.5, fill: "none", stroke: "#fff", "stroke-opacity": 0.12 }, inner);
+      svgEl("rect", { x: 20, y: 20, width: 160, height: 160, rx: 19, fill: "url(#ds-mod)", "class": "dial-pad-in" }, inner);
+      var dv = c.dial && typeof c.dial.value === "number" ? c.dial.value : 0;
+      var ang = -120 + (dv / 100) * 240;
+      var dc = svgEl("g", { transform: "translate(100,100)" }, inner);
+      svgEl("circle", { cx: 0, cy: 3, r: 84, fill: "#000", opacity: 0.65, "class": "dial-shadow" }, dc);
+      var turn = svgEl("g", { transform: "rotate(" + ang + ")" }, dc);
+      svgEl("circle", { cx: 0, cy: 0, r: 83, fill: "url(#ds-knurl)", "class": "dial-knurl" }, turn);
+      svgEl("circle", { cx: 0, cy: 0, r: 81.6, fill: "none", stroke: "#000", "stroke-opacity": 0.55, "stroke-width": 2.6, "stroke-dasharray": "1 1.3", "class": "dial-dash" }, turn);
+      svgEl("circle", { cx: 0, cy: 0, r: 82.6, fill: "none", stroke: "#fff", "stroke-opacity": 0.16, "stroke-width": 1 }, turn);
+      svgEl("rect", { x: -1.2, y: -83, width: 2.4, height: 6, rx: 1.2, fill: "#fff", opacity: 0.55, "class": "dial-notch" }, turn);
+      svgEl("rect", { x: -1.5, y: -76, width: 3, height: 10, rx: 1.5, fill: "#e6edf3", opacity: 0.9, "class": "dial-tick" }, turn);
+      svgEl("circle", { cx: 0, cy: 0, r: 76, fill: "url(#ds-bezel)", stroke: "#000", "stroke-opacity": 0.8, "stroke-width": 1, "class": "dial-bezel" }, dc);
+      svgEl("circle", { cx: 0, cy: 0, r: 52.5, fill: "#000", stroke: "#fff", "stroke-opacity": 0.08, "stroke-width": 1 }, dc);
+      svgEl("circle", { cx: 0, cy: 0, r: 50, fill: "url(#ds-scr)", "class": "screen" }, dc);
+      var dimg = takeImg() || svgEl("image", { "class": "frameshot" });
+      armImg(dimg, { x: 50, y: 50, width: 100, height: 100, "clip-path": "url(#ds-dclip)", "class": "frameshot", preserveAspectRatio: "xMidYMid meet" }, "dial");
+      dc.appendChild(dimg);
+      frameTargets[d.kind] = { imgs: [dimg], sha: (frameCache.dial || {}).sha || null };
+      svgEl("circle", { cx: 0, cy: 0, r: 50, fill: "url(#ds-dome)", "pointer-events": "none", "class": "dial-dome" }, dc);
     } else if (d.kind === "knobs") {
+      // hubdeck Knobs: recessed face with a Y ridge, three wells with LED rings,
+      // knurled cylinders with brushed caps and a pointer tick.
       var kn = c.knobs || {};
-      var kpos = [[0.5, 0.3], [0.28, 0.72], [0.72, 0.72]]; // triangle: knob 1 top, 2/3 bottom
+      recess(14, 14, 172, 172, 10);
+      var ridge = "M100 92V16M100 92L22 178M100 92L178 178";
+      svgEl("path", { d: ridge, stroke: "#000", "stroke-opacity": 0.8, "stroke-width": 3.5, "stroke-linecap": "round", fill: "none", "class": "knob-ridge" }, inner);
+      svgEl("path", { d: ridge, stroke: "#fff", "stroke-opacity": 0.07, "stroke-width": 1.2, "stroke-linecap": "round", fill: "none", transform: "translate(-1,-1)" }, inner);
+      var KNOB_AT = [[146, 60], [54, 60], [100, 142]]; // physical order: 2 top-left, 1 top-right, 3 below
       for (var k = 0; k < 3; k++) {
         var kc = kn[String(k)] || {};
         var kv = typeof kc.value === "number" ? kc.value : 0;
         var ka = -120 + (kv / 100) * 240;
-        var kg = svgEl("g", { transform: "translate(" + (w0 * kpos[k][0]) + "," + (h0 * kpos[k][1]) + ")" }, inner);
+        var kx = KNOB_AT[k][0], ky = KNOB_AT[k][1];
         var kfill = ledColor(kc.led) || kc.color || null;
-        var kattr = { cx: 0, cy: 0, r: Math.min(w0, h0) * 0.2, "class": "knob" };
-        if (kfill) { kattr.fill = kfill; }
-        svgEl("circle", kattr, kg);
-        var kt = svgEl("g", { transform: "rotate(" + ka + ")" }, kg);
-        svgEl("rect", { x: -2, y: -Math.min(w0, h0) * 0.2, width: 4, height: Math.min(w0, h0) * 0.1, rx: 2, "class": "dial-tick" }, kt);
+        var kg2 = svgEl("g", { "class": "knob-well" }, inner);
+        svgEl("circle", { cx: kx, cy: ky, r: 33, fill: "#08080a", "class": "well" }, kg2);
+        svgEl("circle", { cx: kx, cy: ky, r: 29.5, fill: "none", stroke: "#1c1c21", "stroke-width": 2.2, "class": "well-ring" }, kg2);
+        if (kfill) {
+          svgEl("circle", { cx: kx, cy: ky, r: 42, fill: kfill, opacity: 0.18, "class": "led-halo" }, kg2);
+          svgEl("circle", { cx: kx, cy: ky, r: 29.5, fill: "none", stroke: kfill, "stroke-width": 5, opacity: 0.8, "class": "led-ring" }, kg2);
+          svgEl("circle", { cx: kx, cy: ky, r: 29.5, fill: "none", stroke: kfill, "stroke-width": 2.2, "class": "led-ring2" }, kg2);
+        }
+        svgEl("circle", { cx: kx, cy: ky + 2.5, r: 26, fill: "#000", opacity: 0.7, "class": "knob-shadow" }, kg2);
+        svgEl("circle", { cx: kx, cy: ky, r: 26, fill: "url(#ds-knurl)", "class": "knob" }, kg2);
+        var kt = svgEl("g", { transform: "translate(" + kx + "," + ky + ") rotate(" + ka + ")" }, kg2);
+        svgEl("circle", { cx: 0, cy: 0, r: 25, fill: "none", stroke: "#000", "stroke-opacity": 0.55, "stroke-width": 2.2, "stroke-dasharray": "1 1.2" }, kt);
+        svgEl("circle", { cx: 0, cy: 0, r: 21, fill: "url(#ds-cap)", stroke: "#fff", "stroke-opacity": 0.14, "stroke-width": 1, "class": "knob-cap" }, kt);
+        [16, 11, 6].forEach(function (rr) {
+          svgEl("circle", { cx: 0, cy: 0, r: rr, fill: "none", stroke: "#fff", "stroke-opacity": 0.05, "stroke-width": 1 }, kt);
+        });
+        svgEl("line", { x1: 0, y1: -11, x2: 0, y2: -18, stroke: "#fff", "stroke-opacity": 0.85, "stroke-width": 2, "stroke-linecap": "round", "class": "dial-tick" }, kt);
       }
     } else if (d.kind === "faders") {
+      // hubdeck Faders: recessed tray, five slots, half-cylinder caps with a
+      // ribbed front and stacked drop shadows, the LED glowing in the slot
+      // below the cap.
       var fa = c.faders || {};
-      svgEl("rect", { x: 10, y: 10, width: w0 - 20, height: h0 - 20, rx: 10, "class": "tray" }, inner);
+      recess(10, 10, w0 - 20, h0 - 20, 10);
       var top = 0.22 * h0, bottom = 0.78 * h0;
       for (var f = 0; f < 5; f++) {
         var cx = w0 * (0.5 + f) / 5;
-        var v = (fa[String(f)] && typeof fa[String(f)].value === "number") ? fa[String(f)].value : 50;
-        var ty = bottom - (bottom - top) * v / 100;
+        var fv = (fa[String(f)] && typeof fa[String(f)].value === "number") ? fa[String(f)].value : 50;
+        var ty = bottom - (bottom - top) * fv / 100;
+        var ffill = ledColor(fa[String(f)] && fa[String(f)].led) || (fa[String(f)] && fa[String(f)].color) || null;
         svgEl("rect", { x: cx - 3.5, y: top - 8, width: 7, height: bottom - top + 16, rx: 3.5, "class": "slot" }, inner);
+        if (ffill) {
+          var glowH = Math.max(0, bottom + 12 - ty - 6);
+          svgEl("rect", { x: cx - 6, y: ty + 6, width: 12, height: glowH, rx: 6, fill: ffill, opacity: 0.25, "class": "led-glow" }, inner);
+          svgEl("rect", { x: cx - 1.2, y: ty + 8, width: 2.4, height: Math.max(0, bottom + 10 - ty - 8), rx: 1.2, fill: ffill, opacity: 0.8, "class": "led-core" }, inner);
+        }
+        svgEl("rect", { x: cx - 24, y: ty - 13, width: 48, height: 31, rx: 12, fill: "#000", opacity: 0.15, "class": "cap-shadow" }, inner);
+        svgEl("rect", { x: cx - 22.5, y: ty - 12, width: 45, height: 28.5, rx: 10.5, fill: "#000", opacity: 0.25, "class": "cap-shadow" }, inner);
+        svgEl("rect", { x: cx - 21, y: ty - 11, width: 42, height: 26, rx: 9, fill: "#000", opacity: 0.35, "class": "cap-shadow" }, inner);
         svgEl("rect", { x: cx - 18, y: ty - 12, width: 36, height: 24, rx: 8, "class": "cap" }, inner);
-        svgEl("rect", { x: cx - 12, y: ty - 9, width: 24, height: 3, rx: 1.5, "class": "cap-rib" }, inner);
+        var ribg = svgEl("g", { "clip-path": "url(#ds-fclip)", transform: "translate(" + (cx - 18) + "," + (ty - 12) + ")" }, inner);
+        svgEl("path", { d: "M-4 24L8 10M4 24L16 10M12 24L24 10M20 24L32 10M28 24L40 10", stroke: "#000", "stroke-opacity": 0.6, "stroke-width": 1.3, fill: "none", "class": "cap-rib" }, ribg);
+        svgEl("path", { d: "M" + (cx - 12) + " " + (ty - 10.5) + "h24", stroke: "#fff", "stroke-opacity": 0.25, "stroke-width": 0.8, "stroke-linecap": "round", fill: "none", "class": "cap-hi" }, inner);
       }
     } else if (d.kind === "rollers") {
+      // hubdeck Rollers: recessed trough along the module's long axis, end caps
+      // at both ends, a ribbed coupling in the middle, two ribbed wheels.
       var ro = c.rollers || {};
+      recess(22, 18, w0 - 44, h0 - 36, 14);
+      var capW2 = 12, capH2 = 44;
+      [[24, 0], [h0 - 24 - capW2, 1]].forEach(function (cap) {
+        svgEl("rect", { x: 28, y: cap[0], width: w0 - 56, height: capW2, rx: 5, fill: "url(#ds-cyl)", stroke: "#000", "stroke-opacity": 0.6, "stroke-width": 1, "class": "roller-endcap" }, inner);
+      });
+      // ribbed coupling in the middle
+      var coup = svgEl("g", { "class": "roller-coupling" }, inner);
+      svgEl("rect", { x: 27, y: h0 / 2 - 9, width: w0 - 54, height: 18, rx: 5, fill: "url(#ds-cyl)", stroke: "#000", "stroke-opacity": 0.7, "stroke-width": 1 }, coup);
+      for (var cl = 0; cl < 3; cl++)
+        svgEl("line", { x1: 31 + cl * 5, y1: h0 / 2 - 8, x2: 31 + cl * 5, y2: h0 / 2 + 8, "class": "rib" }, coup);
       for (var r2 = 0; r2 < 2; r2++) {
         var rc = ro[String(r2)] || {};
-        // DS-126: the two ribbed wheels sit SIDE BY SIDE along the module's LONG
-        // axis. The rot0 footprint is 1 wide x 4 tall, so in the local frame the
-        // long (4-cell) axis is y; with the module rotated 90° on the deck the
-        // wheels render side by side along the long edge on screen.
-        var rw = w0 * 0.44, rh = h0 * 0.42;
-        var rx = (w0 - rw) / 2, ry = r2 === 0 ? h0 * 0.05 : h0 * 0.53;
+        var ry = r2 === 0 ? 24 + capW2 + 2 : h0 / 2 + 9 + 2;
+        var rh = (r2 === 0 ? h0 / 2 - 9 - 2 : h0 - 24 - capW2 - 2) - ry;
+        var rw = w0 - 60, rx = 30;
         var rfill = ledColor(rc.led) || rc.color || null;
-        var rattr = { x: rx, y: ry, width: rw, height: rh, rx: rw / 2, "class": "roller" };
+        var rattr = { x: rx, y: ry, width: rw, height: rh, rx: 4, "class": "roller" };
         if (rfill) { rattr.fill = rfill; }
         svgEl("rect", rattr, inner);
-        for (var rib = 1; rib < 6; rib++) {
-          var rxp = rx + rib * rw / 6;
-          svgEl("line", { x1: rxp, y1: ry + 4, x2: rxp, y2: ry + rh - 4, "class": "rib" }, inner);
-          svgEl("line", { x1: rxp, y1: ry + 5, x2: rxp, y2: ry + rh - 3, "class": "rib-hi" }, inner);
+        for (var rib = 1; rib < 14; rib++) {
+          var ryp = ry + 4 + rib * (rh - 8) / 14;
+          svgEl("line", { x1: rx + 2, y1: ryp, x2: rx + rw - 2, y2: ryp, "class": "rib" }, inner);
+          svgEl("line", { x1: rx + 2, y1: ryp + 1, x2: rx + rw - 2, y2: ryp + 1, "class": "rib-hi" }, inner);
         }
       }
     }
     g.addEventListener("click", function () { select({ type: "device", serial: serial }); });
   }
 
-  // ---- frame stream (screenshot stream over WS, DS-121/DS-126) ----------------------
-  // frameCache lives OUTSIDE the re-created DOM: it holds the last frame (data URL
-  // + sha) per target kind and survives every renderDeck(), so a re-render can
-  // never blank a screen — applyCachedFrames() re-applies the cached href to the
-  // new <image> elements right after each render. While a frame request is in
-  // flight the previous frame stays on screen (hrefs are only ever replaced,
-  // never cleared).
+  // ---- frame stream (screenshot stream over WS, DS-121/DS-126/DS-131) ---------------
+  // frameCache lives OUTSIDE the re-created DOM: it holds the last DECODED frame
+  // (data URL + sha) per target kind and survives every renderDeck(). A new frame
+  // is first loaded into an off-DOM Image; only once it has decoded is it moved
+  // into frameCache and swapped onto the visible <image> elements (href is only
+  // ever replaced with a decoded frame, never cleared, never set mid-decode) —
+  // so a screen keeps showing the old frame until the new one is ready. On a
+  // re-render the existing <image> elements are re-attached (see renderDeck) and
+  // re-armed from frameCache in the same synchronous pass, before any paint.
   var FRAME_KINDS = ["keys", "dial"];
   var FRAME_POLL_MS = 140; // DS-126: <= 150 ms
-  var frameCache = {};   // kind -> {sha, href}
-  var frameTargets = {}; // kind -> {img, sha} — rebuilt by every renderDeck()
+  var frameCache = {};   // kind -> {sha, href} — last decoded frame
+  var frameTargets = {}; // kind -> {imgs: [imageEl...], sha} — rebuilt by every renderDeck()
   var frameTimer = null;
 
   function startFramePolling() {
@@ -412,24 +626,39 @@
       ws.send(JSON.stringify({ id: 900 + i, op: "frame", target: kind }));
     });
   }
-  function handleFrame(msg) {
-    var kind = msg.target === "dial" ? "dial" : "keys";
-    if (msg.sha256 && msg.data && (!frameCache[kind] || frameCache[kind].sha !== msg.sha256)) {
-      frameCache[kind] = { sha: msg.sha256, href: "data:image/jpeg;base64," + msg.data };
-      if (window.__frameFirstAt === undefined) { window.__frameFirstAt = performance.now(); }
-    }
-    var c = frameCache[kind];
-    var t = frameTargets[kind];
-    if (t && t.img && c) {
+  function applyFrameToTargets(kind) {
+    var t = frameTargets[kind], c = frameCache[kind];
+    if (t && c) {
       t.sha = c.sha;
-      t.img.setAttribute("href", c.href);
+      t.imgs.forEach(function (im) {
+        if (im.getAttribute("href") !== c.href) { im.setAttribute("href", c.href); }
+      });
     }
   }
+  function handleFrame(msg) {
+    var kind = msg.target === "dial" ? "dial" : "keys";
+    if (msg.sha256 && msg.data) {
+      var c = frameCache[kind];
+      if (!c || c.sha !== msg.sha256) {
+        // DS-131: decode off-DOM first; swap the href only when the new frame is
+        // ready, so the <image> never blanks while a new frame loads.
+        var href = "data:image/jpeg;base64," + msg.data;
+        var sha = msg.sha256;
+        var pre = new Image();
+        pre.onload = function () {
+          frameCache[kind] = { sha: sha, href: href };
+          if (window.__frameFirstAt === undefined) { window.__frameFirstAt = performance.now(); }
+          applyFrameToTargets(kind);
+        };
+        pre.onerror = function () { /* undecodable frame: keep the old one on screen */ };
+        pre.src = href;
+        return;
+      }
+    }
+    applyFrameToTargets(kind);
+  }
   function applyCachedFrames() {
-    Object.keys(frameTargets).forEach(function (kind) {
-      var t = frameTargets[kind], c = frameCache[kind];
-      if (t && t.img && c) { t.sha = c.sha; t.img.setAttribute("href", c.href); }
-    });
+    Object.keys(frameTargets).forEach(function (kind) { applyFrameToTargets(kind); });
   }
 
   // ---- controls --------------------------------------------------------------
@@ -453,7 +682,18 @@
     return list;
   }
 
+  // DS-131: the controls panel only depends on which controls exist + the
+  // selection, so it is skipped when neither changed.
+  var lastCtlSig = null;
+  function controlsSignature() {
+    return controlList().map(function (ctl) { return ctl.path; }).join(",") + "|" +
+      (selection && selection.type === "control" ? selection.path : "");
+  }
+
   function renderControls() {
+    var sig = controlsSignature();
+    if (sig === lastCtlSig) { return; }
+    lastCtlSig = sig;
     var svg = document.getElementById("controls");
     while (svg.firstChild) { svg.removeChild(svg.firstChild); }
     var W = 660, H = 300;
@@ -539,7 +779,21 @@
     return div;
   }
 
+  // DS-131: the inspector only depends on the selection and the selected value
+  // (+ bindings for control selections) — skip when none of them changed.
+  var lastInsSig = null;
+  function inspectorSignature() {
+    if (!selection) { return "none"; }
+    var val = selection.type === "device" ? (state.devices || {})[selection.serial] : getPath(selection.path);
+    return selection.type + "|" + (selection.type === "device" ? selection.serial : selection.path) +
+      "|" + JSON.stringify(val === undefined ? null : val) + "|" + controlsSignature() +
+      "|" + JSON.stringify(state.bindings || []);
+  }
+
   function renderInspector() {
+    var sig = inspectorSignature();
+    if (sig === lastInsSig) { return; }
+    lastInsSig = sig;
     var body = document.getElementById("inspector-body");
     body.innerHTML = "";
     if (!selection) {
@@ -595,9 +849,28 @@
     renderInspector();
   }
 
+  // DS-131: one render per animation frame, not one per ws event and not on a
+  // fixed 60 ms debounce. Every event that arrives before the next frame is
+  // coalesced into a single renderAll() inside the rAF callback, so the DOM
+  // mutations land in that frame's paint (event->paint <= one frame + render
+  // time, instead of 60 ms + render time). The setTimeout fallback only fires
+  // when rAF is throttled (hidden tab); whichever runs first cancels the other.
+  function cancelPendingRender() {
+    if (!renderPending) { return; }
+    renderPending = false;
+    if (renderRaf !== null) { cancelAnimationFrame(renderRaf); renderRaf = null; }
+    if (renderFallback !== null) { clearTimeout(renderFallback); renderFallback = null; }
+  }
   function renderSoon() {
-    if (renderTimer) { return; }
-    renderTimer = setTimeout(function () { renderTimer = null; renderAll(); }, 60);
+    if (renderPending) { return; }
+    renderPending = true;
+    renderRaf = requestAnimationFrame(runScheduledRender);
+    renderFallback = setTimeout(runScheduledRender, 120);
+  }
+  function runScheduledRender(frameTs) {
+    if (!renderPending) { return; }
+    cancelPendingRender();
+    renderAll(frameTs);
   }
 
   // DS-126: every /devices event (connect/disconnect/slot-change/serial-change on
@@ -629,12 +902,33 @@
     syncDevicesBadge(true);
   }
 
-  function renderAll() {
+  // DS-131: renderAll renders at most once per frame (see renderSoon) and each
+  // sub-render skips when its own inputs did not change, so an event that does
+  // not affect a panel costs no DOM work in it (e.g. /controls/panel/image
+  // bursts no longer rebuild the deck SVG).
+  function renderAll(frameTs) {
+    cancelPendingRender();
     window.__renderCount = (window.__renderCount || 0) + 1;
+    var evs = pendingEventTimes; pendingEventTimes = [];
     setRev();
     renderDeck();
     renderControls();
     renderInspector();
+    if (window.__latLog && evs.length) {
+      var dom = performance.now();
+      var entry = { evs: evs, dom: dom, paint: null };
+      if (frameTs) {
+        // rendered inside a rAF callback: these mutations paint in this frame
+        entry.paint = Math.max(frameTs, dom);
+        window.__latLog.push(entry);
+      } else {
+        // rendered from a ws task between frames: the next rAF frame paints it
+        requestAnimationFrame(function () {
+          entry.paint = performance.now();
+          window.__latLog.push(entry);
+        });
+      }
+    }
   }
 
   document.getElementById("cfg-connect").addEventListener("click", function () {
