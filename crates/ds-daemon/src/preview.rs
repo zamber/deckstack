@@ -1392,7 +1392,11 @@ mod tests {
         assert_eq!(ev["topic"], json!("deck/device/SN-0001/orientation"));
         assert_eq!(ev["payload"], json!({"orientation": "vertical"}));
 
-        bus.publish(crate::router::device_event("SN-0001", "disconnected", json!({})));
+        bus.publish(crate::router::device_event(
+            "SN-0001",
+            "disconnected",
+            json!({}),
+        ));
         let ev = ws.recv();
         assert_eq!(ev["topic"], json!("deck/device/SN-0001/disconnected"));
         assert_eq!(ev["payload"], json!({}));
