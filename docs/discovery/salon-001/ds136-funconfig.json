@@ -1,0 +1,1194 @@
+{
+ "overall_ok": true,
+ "t0": 1795897489.3471882,
+ "results": [
+  {
+   "step": "00-baseline-ref",
+   "cmd": "restore reference slots",
+   "ok": true,
+   "checks": {
+    "dom==solver": true,
+    "no-overlap": true,
+    "ws-connected": true,
+    "no-reload": true,
+    "orientation-label": "orientation: flat (6\u00d74)",
+    "slab": "MasterHub base 6\u00d74",
+    "grid-6x4": true
+   },
+   "problems": [],
+   "overlap": null,
+   "rev": "379",
+   "orient": "horizontal",
+   "renderCount": 9,
+   "dom": {
+    "mods": [
+     {
+      "kind": "keys",
+      "slot": "2-3",
+      "col": 0,
+      "row": 1,
+      "rot": 0,
+      "w": 4,
+      "h": 3,
+      "disc": false
+     },
+     {
+      "kind": "faders",
+      "slot": "1-1-3",
+      "col": 4,
+      "row": 0,
+      "rot": 0,
+      "w": 2,
+      "h": 4,
+      "disc": false
+     }
+    ],
+    "offText": "dial \u00b7 slot 1-3-4 (connector taken / no fit)   knobs \u00b7 slot 1-2-3 (connector taken / no fit)   rollers \u00b7 slot 3-3 (connector taken / no fit)",
+    "slab": "MasterHub base 6\u00d74",
+    "orient_label": "orientation: flat (6\u00d74)"
+   },
+   "expected": {
+    "keys@2-3": [
+     "on",
+     0,
+     1,
+     0,
+     4,
+     3
+    ],
+    "faders@1-1-3": [
+     "on",
+     4,
+     0,
+     0,
+     2,
+     4
+    ],
+    "knobs@1-2-3": [
+     "off",
+     "no fit"
+    ],
+    "rollers@3-3": [
+     "off",
+     "no fit"
+    ],
+    "dial@1-3-4": [
+     "off",
+     "no fit"
+    ]
+   },
+   "screenshot": "ds136-fun-00-baseline.png",
+   "state_rev": 379
+  },
+  {
+   "step": "fun:keys->2-2",
+   "cmd": "move keys 2-2 (moved keys pid=0x01fe slot=2-2 position=21)",
+   "ok": true,
+   "checks": {
+    "dom==solver": true,
+    "no-overlap": true,
+    "ws-connected": true,
+    "no-reload": true,
+    "orientation-label": "orientation: flat (6\u00d74)",
+    "slab": "MasterHub base 6\u00d74",
+    "grid-6x4": true
+   },
+   "problems": [],
+   "overlap": null,
+   "rev": "380",
+   "orient": "horizontal",
+   "renderCount": 11,
+   "dom": {
+    "mods": [
+     {
+      "kind": "keys",
+      "slot": "2-2",
+      "col": 0,
+      "row": 0,
+      "rot": 0,
+      "w": 4,
+      "h": 3,
+      "disc": false
+     },
+     {
+      "kind": "faders",
+      "slot": "1-1-3",
+      "col": 4,
+      "row": 0,
+      "rot": 0,
+      "w": 2,
+      "h": 4,
+      "disc": false
+     }
+    ],
+    "offText": "dial \u00b7 slot 1-3-4 (connector taken / no fit)   knobs \u00b7 slot 1-2-3 (connector taken / no fit)   rollers \u00b7 slot 3-3 (connector taken / no fit)",
+    "slab": "MasterHub base 6\u00d74",
+    "orient_label": "orientation: flat (6\u00d74)"
+   },
+   "expected": {
+    "keys@2-2": [
+     "on",
+     0,
+     0,
+     0,
+     4,
+     3
+    ],
+    "faders@1-1-3": [
+     "on",
+     4,
+     0,
+     0,
+     2,
+     4
+    ],
+    "knobs@1-2-3": [
+     "off",
+     "no fit"
+    ],
+    "rollers@3-3": [
+     "off",
+     "no fit"
+    ],
+    "dial@1-3-4": [
+     "off",
+     "no fit"
+    ]
+   },
+   "screenshot": null,
+   "state_rev": 380,
+   "move_accepted": true,
+   "state_published": true
+  },
+  {
+   "step": "fun:faders->2-3",
+   "cmd": "move faders 2-3 (moved faders pid=0x0200 slot=2-3 position=22)",
+   "ok": true,
+   "checks": {
+    "dom==solver": true,
+    "no-overlap": true,
+    "ws-connected": true,
+    "no-reload": true,
+    "orientation-label": "orientation: flat (6\u00d74)",
+    "slab": "MasterHub base 6\u00d74",
+    "grid-6x4": true
+   },
+   "problems": [],
+   "overlap": null,
+   "rev": "381",
+   "orient": "horizontal",
+   "renderCount": 12,
+   "dom": {
+    "mods": [
+     {
+      "kind": "keys",
+      "slot": "2-2",
+      "col": 0,
+      "row": 0,
+      "rot": 0,
+      "w": 4,
+      "h": 3,
+      "disc": false
+     },
+     {
+      "kind": "dial",
+      "slot": "1-3-4",
+      "col": 4,
+      "row": 2,
+      "rot": 0,
+      "w": 2,
+      "h": 2,
+      "disc": false
+     }
+    ],
+    "offText": "faders \u00b7 slot 2-3 (connector taken / no fit)   knobs \u00b7 slot 1-2-3 (connector taken / no fit)   rollers \u00b7 slot 3-3 (connector taken / no fit)",
+    "slab": "MasterHub base 6\u00d74",
+    "orient_label": "orientation: flat (6\u00d74)"
+   },
+   "expected": {
+    "keys@2-2": [
+     "on",
+     0,
+     0,
+     0,
+     4,
+     3
+    ],
+    "faders@2-3": [
+     "off",
+     "no fit"
+    ],
+    "knobs@1-2-3": [
+     "off",
+     "no fit"
+    ],
+    "rollers@3-3": [
+     "off",
+     "no fit"
+    ],
+    "dial@1-3-4": [
+     "on",
+     4,
+     2,
+     0,
+     2,
+     2
+    ]
+   },
+   "screenshot": null,
+   "state_rev": 381,
+   "move_accepted": true,
+   "state_published": true
+  },
+  {
+   "step": "fun:dial->1-1-3",
+   "cmd": "move dial 1-1-3 (moved dial pid=0x0206 slot=1-1-3 position=66)",
+   "ok": true,
+   "checks": {
+    "dom==solver": true,
+    "no-overlap": true,
+    "ws-connected": true,
+    "no-reload": true,
+    "orientation-label": "orientation: flat (6\u00d74)",
+    "slab": "MasterHub base 6\u00d74",
+    "grid-6x4": true
+   },
+   "problems": [],
+   "overlap": null,
+   "rev": "382",
+   "orient": "horizontal",
+   "renderCount": 13,
+   "dom": {
+    "mods": [
+     {
+      "kind": "keys",
+      "slot": "2-2",
+      "col": 0,
+      "row": 0,
+      "rot": 0,
+      "w": 4,
+      "h": 3,
+      "disc": false
+     },
+     {
+      "kind": "dial",
+      "slot": "1-1-3",
+      "col": 4,
+      "row": 2,
+      "rot": 0,
+      "w": 2,
+      "h": 2,
+      "disc": false
+     }
+    ],
+    "offText": "faders \u00b7 slot 2-3 (connector taken / no fit)   knobs \u00b7 slot 1-2-3 (connector taken / no fit)   rollers \u00b7 slot 3-3 (connector taken / no fit)",
+    "slab": "MasterHub base 6\u00d74",
+    "orient_label": "orientation: flat (6\u00d74)"
+   },
+   "expected": {
+    "keys@2-2": [
+     "on",
+     0,
+     0,
+     0,
+     4,
+     3
+    ],
+    "faders@2-3": [
+     "off",
+     "no fit"
+    ],
+    "knobs@1-2-3": [
+     "off",
+     "no fit"
+    ],
+    "rollers@3-3": [
+     "off",
+     "no fit"
+    ],
+    "dial@1-1-3": [
+     "on",
+     4,
+     2,
+     0,
+     2,
+     2
+    ]
+   },
+   "screenshot": null,
+   "state_rev": 382,
+   "move_accepted": true,
+   "state_published": true
+  },
+  {
+   "step": "fun:knobs->3-4",
+   "cmd": "move knobs 3-4 (moved knobs pid=0x0202 slot=3-4 position=27)",
+   "ok": true,
+   "checks": {
+    "dom==solver": true,
+    "no-overlap": true,
+    "ws-connected": true,
+    "no-reload": true,
+    "orientation-label": "orientation: flat (6\u00d74)",
+    "slab": "MasterHub base 6\u00d74",
+    "grid-6x4": true
+   },
+   "problems": [],
+   "overlap": null,
+   "rev": "383",
+   "orient": "horizontal",
+   "renderCount": 14,
+   "dom": {
+    "mods": [
+     {
+      "kind": "keys",
+      "slot": "2-2",
+      "col": 0,
+      "row": 0,
+      "rot": 0,
+      "w": 4,
+      "h": 3,
+      "disc": false
+     },
+     {
+      "kind": "dial",
+      "slot": "1-1-3",
+      "col": 4,
+      "row": 2,
+      "rot": 0,
+      "w": 2,
+      "h": 2,
+      "disc": false
+     },
+     {
+      "kind": "knobs",
+      "slot": "3-4",
+      "col": 4,
+      "row": 0,
+      "rot": 0,
+      "w": 2,
+      "h": 2,
+      "disc": false
+     }
+    ],
+    "offText": "faders \u00b7 slot 2-3 (connector taken / no fit)   rollers \u00b7 slot 3-3 (connector taken / no fit)",
+    "slab": "MasterHub base 6\u00d74",
+    "orient_label": "orientation: flat (6\u00d74)"
+   },
+   "expected": {
+    "keys@2-2": [
+     "on",
+     0,
+     0,
+     0,
+     4,
+     3
+    ],
+    "faders@2-3": [
+     "off",
+     "no fit"
+    ],
+    "knobs@3-4": [
+     "on",
+     4,
+     0,
+     0,
+     2,
+     2
+    ],
+    "rollers@3-3": [
+     "off",
+     "no fit"
+    ],
+    "dial@1-1-3": [
+     "on",
+     4,
+     2,
+     0,
+     2,
+     2
+    ]
+   },
+   "screenshot": null,
+   "state_rev": 383,
+   "move_accepted": true,
+   "state_published": true
+  },
+  {
+   "step": "fun:rollers->4-2",
+   "cmd": "move rollers 4-2 (moved rollers pid=0x0204 slot=4-2 position=29)",
+   "ok": true,
+   "checks": {
+    "dom==solver": true,
+    "no-overlap": true,
+    "ws-connected": true,
+    "no-reload": true,
+    "orientation-label": "orientation: flat (6\u00d74)",
+    "slab": "MasterHub base 6\u00d74",
+    "grid-6x4": true
+   },
+   "problems": [],
+   "overlap": null,
+   "rev": "384",
+   "orient": "horizontal",
+   "renderCount": 15,
+   "dom": {
+    "mods": [
+     {
+      "kind": "keys",
+      "slot": "2-2",
+      "col": 0,
+      "row": 0,
+      "rot": 0,
+      "w": 4,
+      "h": 3,
+      "disc": false
+     },
+     {
+      "kind": "dial",
+      "slot": "1-1-3",
+      "col": 4,
+      "row": 2,
+      "rot": 0,
+      "w": 2,
+      "h": 2,
+      "disc": false
+     },
+     {
+      "kind": "knobs",
+      "slot": "3-4",
+      "col": 4,
+      "row": 0,
+      "rot": 0,
+      "w": 2,
+      "h": 2,
+      "disc": false
+     },
+     {
+      "kind": "rollers",
+      "slot": "4-2",
+      "col": 0,
+      "row": 3,
+      "rot": 90,
+      "w": 4,
+      "h": 1,
+      "disc": false
+     }
+    ],
+    "offText": "faders \u00b7 slot 2-3 (connector taken / no fit)",
+    "slab": "MasterHub base 6\u00d74",
+    "orient_label": "orientation: flat (6\u00d74)"
+   },
+   "expected": {
+    "keys@2-2": [
+     "on",
+     0,
+     0,
+     0,
+     4,
+     3
+    ],
+    "faders@2-3": [
+     "off",
+     "no fit"
+    ],
+    "knobs@3-4": [
+     "on",
+     4,
+     0,
+     0,
+     2,
+     2
+    ],
+    "rollers@4-2": [
+     "on",
+     0,
+     3,
+     90,
+     4,
+     1
+    ],
+    "dial@1-1-3": [
+     "on",
+     4,
+     2,
+     0,
+     2,
+     2
+    ]
+   },
+   "screenshot": null,
+   "state_rev": 384,
+   "move_accepted": true,
+   "state_published": true
+  },
+  {
+   "step": "01-fun-config",
+   "cmd": "keys 2-2 knobs 3-4 rollers 4-2 dial 1-1-3 faders 2-3",
+   "ok": true,
+   "checks": {
+    "dom==solver": true,
+    "no-overlap": true,
+    "ws-connected": true,
+    "no-reload": true,
+    "orientation-label": "orientation: flat (6\u00d74)",
+    "slab": "MasterHub base 6\u00d74",
+    "grid-6x4": true
+   },
+   "problems": [],
+   "overlap": null,
+   "rev": "384",
+   "orient": "horizontal",
+   "renderCount": 15,
+   "dom": {
+    "mods": [
+     {
+      "kind": "keys",
+      "slot": "2-2",
+      "col": 0,
+      "row": 0,
+      "rot": 0,
+      "w": 4,
+      "h": 3,
+      "disc": false
+     },
+     {
+      "kind": "dial",
+      "slot": "1-1-3",
+      "col": 4,
+      "row": 2,
+      "rot": 0,
+      "w": 2,
+      "h": 2,
+      "disc": false
+     },
+     {
+      "kind": "knobs",
+      "slot": "3-4",
+      "col": 4,
+      "row": 0,
+      "rot": 0,
+      "w": 2,
+      "h": 2,
+      "disc": false
+     },
+     {
+      "kind": "rollers",
+      "slot": "4-2",
+      "col": 0,
+      "row": 3,
+      "rot": 90,
+      "w": 4,
+      "h": 1,
+      "disc": false
+     }
+    ],
+    "offText": "faders \u00b7 slot 2-3 (connector taken / no fit)",
+    "slab": "MasterHub base 6\u00d74",
+    "orient_label": "orientation: flat (6\u00d74)"
+   },
+   "expected": {
+    "keys@2-2": [
+     "on",
+     0,
+     0,
+     0,
+     4,
+     3
+    ],
+    "faders@2-3": [
+     "off",
+     "no fit"
+    ],
+    "knobs@3-4": [
+     "on",
+     4,
+     0,
+     0,
+     2,
+     2
+    ],
+    "rollers@4-2": [
+     "on",
+     0,
+     3,
+     90,
+     4,
+     1
+    ],
+    "dial@1-1-3": [
+     "on",
+     4,
+     2,
+     0,
+     2,
+     2
+    ]
+   },
+   "screenshot": "ds136-fun-01-funconfig.png",
+   "state_rev": 384
+  },
+  {
+   "step": "remap:knobs->4-4",
+   "cmd": "move knobs 4-4 (moved knobs pid=0x0202 slot=4-4 position=31)",
+   "ok": true,
+   "checks": {
+    "dom==solver": true,
+    "no-overlap": true,
+    "ws-connected": true,
+    "no-reload": true,
+    "orientation-label": "orientation: flat (6\u00d74)",
+    "slab": "MasterHub base 6\u00d74",
+    "grid-6x4": true
+   },
+   "problems": [],
+   "overlap": null,
+   "rev": "385",
+   "orient": "horizontal",
+   "renderCount": 17,
+   "dom": {
+    "mods": [
+     {
+      "kind": "keys",
+      "slot": "2-2",
+      "col": 0,
+      "row": 0,
+      "rot": 0,
+      "w": 4,
+      "h": 3,
+      "disc": false
+     },
+     {
+      "kind": "dial",
+      "slot": "1-1-3",
+      "col": 4,
+      "row": 2,
+      "rot": 0,
+      "w": 2,
+      "h": 2,
+      "disc": false
+     },
+     {
+      "kind": "rollers",
+      "slot": "4-2",
+      "col": 0,
+      "row": 3,
+      "rot": 90,
+      "w": 4,
+      "h": 1,
+      "disc": false
+     }
+    ],
+    "offText": "faders \u00b7 slot 2-3 (connector taken / no fit)   knobs \u00b7 slot 4-4 (connector taken / no fit)",
+    "slab": "MasterHub base 6\u00d74",
+    "orient_label": "orientation: flat (6\u00d74)"
+   },
+   "expected": {
+    "keys@2-2": [
+     "on",
+     0,
+     0,
+     0,
+     4,
+     3
+    ],
+    "faders@2-3": [
+     "off",
+     "no fit"
+    ],
+    "knobs@4-4": [
+     "off",
+     "no fit"
+    ],
+    "rollers@4-2": [
+     "on",
+     0,
+     3,
+     90,
+     4,
+     1
+    ],
+    "dial@1-1-3": [
+     "on",
+     4,
+     2,
+     0,
+     2,
+     2
+    ]
+   },
+   "screenshot": null,
+   "state_rev": 385,
+   "move_accepted": true,
+   "state_published": true
+  },
+  {
+   "step": "remap:rollers->1-1-4",
+   "cmd": "move rollers 1-1-4 (moved rollers pid=0x0204 slot=1-1-4 position=67)",
+   "ok": true,
+   "checks": {
+    "dom==solver": true,
+    "no-overlap": true,
+    "ws-connected": true,
+    "no-reload": true,
+    "orientation-label": "orientation: flat (6\u00d74)",
+    "slab": "MasterHub base 6\u00d74",
+    "grid-6x4": true
+   },
+   "problems": [],
+   "overlap": null,
+   "rev": "386",
+   "orient": "horizontal",
+   "renderCount": 18,
+   "dom": {
+    "mods": [
+     {
+      "kind": "keys",
+      "slot": "2-2",
+      "col": 0,
+      "row": 0,
+      "rot": 0,
+      "w": 4,
+      "h": 3,
+      "disc": false
+     },
+     {
+      "kind": "dial",
+      "slot": "1-1-3",
+      "col": 4,
+      "row": 2,
+      "rot": 0,
+      "w": 2,
+      "h": 2,
+      "disc": false
+     },
+     {
+      "kind": "rollers",
+      "slot": "1-1-4",
+      "col": 0,
+      "row": 3,
+      "rot": 90,
+      "w": 4,
+      "h": 1,
+      "disc": false
+     }
+    ],
+    "offText": "faders \u00b7 slot 2-3 (connector taken / no fit)   knobs \u00b7 slot 4-4 (connector taken / no fit)",
+    "slab": "MasterHub base 6\u00d74",
+    "orient_label": "orientation: flat (6\u00d74)"
+   },
+   "expected": {
+    "keys@2-2": [
+     "on",
+     0,
+     0,
+     0,
+     4,
+     3
+    ],
+    "faders@2-3": [
+     "off",
+     "no fit"
+    ],
+    "knobs@4-4": [
+     "off",
+     "no fit"
+    ],
+    "rollers@1-1-4": [
+     "on",
+     0,
+     3,
+     90,
+     4,
+     1
+    ],
+    "dial@1-1-3": [
+     "on",
+     4,
+     2,
+     0,
+     2,
+     2
+    ]
+   },
+   "screenshot": null,
+   "state_rev": 386,
+   "move_accepted": true,
+   "state_published": true
+  },
+  {
+   "step": "02-remap",
+   "cmd": "knobs 4-4 rollers 1-1-4",
+   "ok": true,
+   "checks": {
+    "dom==solver": true,
+    "no-overlap": true,
+    "ws-connected": true,
+    "no-reload": true,
+    "orientation-label": "orientation: flat (6\u00d74)",
+    "slab": "MasterHub base 6\u00d74",
+    "grid-6x4": true
+   },
+   "problems": [],
+   "overlap": null,
+   "rev": "386",
+   "orient": "horizontal",
+   "renderCount": 18,
+   "dom": {
+    "mods": [
+     {
+      "kind": "keys",
+      "slot": "2-2",
+      "col": 0,
+      "row": 0,
+      "rot": 0,
+      "w": 4,
+      "h": 3,
+      "disc": false
+     },
+     {
+      "kind": "dial",
+      "slot": "1-1-3",
+      "col": 4,
+      "row": 2,
+      "rot": 0,
+      "w": 2,
+      "h": 2,
+      "disc": false
+     },
+     {
+      "kind": "rollers",
+      "slot": "1-1-4",
+      "col": 0,
+      "row": 3,
+      "rot": 90,
+      "w": 4,
+      "h": 1,
+      "disc": false
+     }
+    ],
+    "offText": "faders \u00b7 slot 2-3 (connector taken / no fit)   knobs \u00b7 slot 4-4 (connector taken / no fit)",
+    "slab": "MasterHub base 6\u00d74",
+    "orient_label": "orientation: flat (6\u00d74)"
+   },
+   "expected": {
+    "keys@2-2": [
+     "on",
+     0,
+     0,
+     0,
+     4,
+     3
+    ],
+    "faders@2-3": [
+     "off",
+     "no fit"
+    ],
+    "knobs@4-4": [
+     "off",
+     "no fit"
+    ],
+    "rollers@1-1-4": [
+     "on",
+     0,
+     3,
+     90,
+     4,
+     1
+    ],
+    "dial@1-1-3": [
+     "on",
+     4,
+     2,
+     0,
+     2,
+     2
+    ]
+   },
+   "screenshot": "ds136-fun-02-remap.png",
+   "state_rev": 386
+  },
+  {
+   "step": "03a-orientation-published",
+   "cmd": "orientation vertical",
+   "ok": true,
+   "ctl_out": "orientation vertical (0x00) broadcast to hosts"
+  },
+  {
+   "step": "03-vertical",
+   "cmd": "orientation vertical",
+   "ok": true,
+   "checks": {
+    "dom==solver": true,
+    "no-overlap": true,
+    "ws-connected": true,
+    "no-reload": true,
+    "orientation-label": "orientation: vertical (4\u00d76)",
+    "slab": "MasterHub base 4\u00d76",
+    "grid-4x6": true,
+    "vertical==transpose(horizontal)": true
+   },
+   "problems": [],
+   "overlap": null,
+   "rev": "387",
+   "orient": "vertical",
+   "renderCount": 24,
+   "dom": {
+    "mods": [
+     {
+      "kind": "keys",
+      "slot": "2-2",
+      "col": 0,
+      "row": 0,
+      "rot": 0,
+      "w": 4,
+      "h": 3,
+      "disc": false
+     },
+     {
+      "kind": "dial",
+      "slot": "1-1-3",
+      "col": 2,
+      "row": 4,
+      "rot": 90,
+      "w": 2,
+      "h": 2,
+      "disc": false
+     }
+    ],
+    "offText": "faders \u00b7 slot 2-3 (connector taken / no fit)   knobs \u00b7 slot 4-4 (connector taken / no fit)   rollers \u00b7 slot 1-1-4 (connector taken / no fit)",
+    "slab": "MasterHub base 4\u00d76",
+    "orient_label": "orientation: vertical (4\u00d76)"
+   },
+   "expected": {
+    "keys@2-2": [
+     "on",
+     0,
+     0,
+     0,
+     4,
+     3
+    ],
+    "faders@2-3": [
+     "off",
+     "no fit"
+    ],
+    "knobs@4-4": [
+     "off",
+     "no fit"
+    ],
+    "rollers@1-1-4": [
+     "off",
+     "no fit"
+    ],
+    "dial@1-1-3": [
+     "on",
+     2,
+     4,
+     90,
+     2,
+     2
+    ]
+   },
+   "screenshot": "ds136-fun-03-vertical.png",
+   "state_rev": 387
+  },
+  {
+   "step": "04a-orientation-published",
+   "cmd": "orientation horizontal",
+   "ok": true,
+   "ctl_out": "orientation horizontal (0x01) broadcast to hosts"
+  },
+  {
+   "step": "04-back-flat",
+   "cmd": "orientation horizontal",
+   "ok": true,
+   "checks": {
+    "dom==solver": true,
+    "no-overlap": true,
+    "ws-connected": true,
+    "no-reload": true,
+    "orientation-label": "orientation: flat (6\u00d74)",
+    "slab": "MasterHub base 6\u00d74",
+    "grid-6x4": true
+   },
+   "problems": [],
+   "overlap": null,
+   "rev": "388",
+   "orient": "horizontal",
+   "renderCount": 31,
+   "dom": {
+    "mods": [
+     {
+      "kind": "keys",
+      "slot": "2-2",
+      "col": 0,
+      "row": 0,
+      "rot": 0,
+      "w": 4,
+      "h": 3,
+      "disc": false
+     },
+     {
+      "kind": "dial",
+      "slot": "1-1-3",
+      "col": 4,
+      "row": 2,
+      "rot": 0,
+      "w": 2,
+      "h": 2,
+      "disc": false
+     },
+     {
+      "kind": "rollers",
+      "slot": "1-1-4",
+      "col": 0,
+      "row": 3,
+      "rot": 90,
+      "w": 4,
+      "h": 1,
+      "disc": false
+     }
+    ],
+    "offText": "faders \u00b7 slot 2-3 (connector taken / no fit)   knobs \u00b7 slot 4-4 (connector taken / no fit)",
+    "slab": "MasterHub base 6\u00d74",
+    "orient_label": "orientation: flat (6\u00d74)"
+   },
+   "expected": {
+    "keys@2-2": [
+     "on",
+     0,
+     0,
+     0,
+     4,
+     3
+    ],
+    "faders@2-3": [
+     "off",
+     "no fit"
+    ],
+    "knobs@4-4": [
+     "off",
+     "no fit"
+    ],
+    "rollers@1-1-4": [
+     "on",
+     0,
+     3,
+     90,
+     4,
+     1
+    ],
+    "dial@1-1-3": [
+     "on",
+     4,
+     2,
+     0,
+     2,
+     2
+    ]
+   },
+   "screenshot": "ds136-fun-04-flat.png",
+   "state_rev": 388
+  },
+  {
+   "step": "05-restored",
+   "cmd": "restore reference slots",
+   "ok": true,
+   "checks": {
+    "dom==solver": true,
+    "no-overlap": true,
+    "ws-connected": true,
+    "no-reload": true,
+    "orientation-label": "orientation: flat (6\u00d74)",
+    "slab": "MasterHub base 6\u00d74",
+    "grid-6x4": true
+   },
+   "problems": [],
+   "overlap": null,
+   "rev": "392",
+   "orient": "horizontal",
+   "renderCount": 44,
+   "dom": {
+    "mods": [
+     {
+      "kind": "keys",
+      "slot": "2-3",
+      "col": 0,
+      "row": 1,
+      "rot": 0,
+      "w": 4,
+      "h": 3,
+      "disc": false
+     },
+     {
+      "kind": "faders",
+      "slot": "1-1-3",
+      "col": 4,
+      "row": 0,
+      "rot": 0,
+      "w": 2,
+      "h": 4,
+      "disc": false
+     }
+    ],
+    "offText": "dial \u00b7 slot 1-3-4 (connector taken / no fit)   knobs \u00b7 slot 1-2-3 (connector taken / no fit)   rollers \u00b7 slot 3-3 (connector taken / no fit)",
+    "slab": "MasterHub base 6\u00d74",
+    "orient_label": "orientation: flat (6\u00d74)"
+   },
+   "expected": {
+    "keys@2-3": [
+     "on",
+     0,
+     1,
+     0,
+     4,
+     3
+    ],
+    "faders@1-1-3": [
+     "on",
+     4,
+     0,
+     0,
+     2,
+     4
+    ],
+    "knobs@1-2-3": [
+     "off",
+     "no fit"
+    ],
+    "rollers@3-3": [
+     "off",
+     "no fit"
+    ],
+    "dial@1-3-4": [
+     "off",
+     "no fit"
+    ]
+   },
+   "screenshot": "ds136-fun-05-restored.png",
+   "state_rev": 392
+  },
+  {
+   "step": "06-slots-check",
+   "cmd": "ds-vdevctl slots",
+   "ok": true,
+   "slots": {
+    "base": "1-4-4",
+    "dial": "1-3-4",
+    "faders": "1-1-3",
+    "keys": "2-3",
+    "knobs": "1-2-3",
+    "rollers": "3-3"
+   },
+   "expected": {
+    "base": "1-4-4",
+    "keys": "2-3",
+    "faders": "1-1-3",
+    "knobs": "1-2-3",
+    "rollers": "3-3",
+    "dial": "1-3-4"
+   }
+  }
+ ]
+}

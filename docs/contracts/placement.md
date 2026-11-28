@@ -89,9 +89,13 @@ coordinates):
   inward onto the grid. **Cross-position corner-indicator rule:** the module's corner
   indicator sits **diagonally across from its connector**, so at rot 0 the indicator is at
   TR for knobs/faders/rollers/dial and TL for keys, and the connector sits at the opposite
-  corner of the rot-0 footprint, turned by `rot`. Edge-middle connectors (top/bottom/
-  left/right middle, one coordinate at the grid center line) are disambiguated by exactly
-  this rule; see `topLeftOf` in `clients/preview-web/app.js` for the reference decode.
+  corner of the rot-0 footprint, turned by `rot`. A connector on a **deck corner**
+  (both coordinates off the grid center lines) is unambiguous: the outward corner is that
+  deck corner and the footprint extends inward from it (e.g. connector (0,0) on the flat
+  grid → footprint top-left (0,0)). Only **edge-middle connectors** (top/bottom/left/right
+  middle, one coordinate on the grid center line) need the indicator rule to pick between
+  the two candidate corners; see `topLeftOf` in `clients/preview-web/app.js` for the
+  reference decode.
 - `confidence`: `verified` (reference sweep), `verified-camera` (SALON-003 webcam),
   `derived` (session-relative alignment, best-effort). It is provenance, not a rank.
 - Vertical base: transpose every candidate `(col,row) → (row,col)` onto the 4×6 grid and
@@ -100,7 +104,9 @@ coordinates):
   and `rot % 180 == 0` when horizontal).
 - Unknown `(kind, slot)` → the module is **unplaced** ("no matrix entry"); overlap is never
   allowed ("connector taken / no fit"); a candidate with 0 cells on the base is invalid
-  (overhang rule). One module per connector — a duplicate slot in the input is unplaced.
+  (overhang rule). One module per connector — a duplicate slot in the input is unplaced,
+  but a slot counts as **taken only when another module was actually placed on it**; a
+  module that itself ends up unplaced does not reserve its connector.
 - Solvers: reference `tools/placement_solver.py` (DS-123, stdlib python) and the in-page
   JS in `clients/preview-web/app.js` (`MATRIX` + `solvePlacement`), cross-checked in
   `docs/discovery/salon-001/verification-ds124.md` §3.
@@ -219,7 +225,9 @@ function render() {
     const rots = square(d.kind) ? [0, 90, 180, 270] : (entry.rotations || [entry.rot || 0]);
     // candidates: transpose connector cell if vertical, derive top-left via the
     // cross-position rule (connector cell = outward corner), drop 0-cells-on-base
-    // and overlaps; rank by orientation bias, connector-nearest-center, (col,row,rot).
+    // and overlaps; rank by orientation bias, connector-nearest-center, (col,row,rot)
+    // — connector-nearest-center is measured on the *candidate footprint*: its
+    // on-base corner nearest the deck center plays the connector role in the ranking.
     const p = bestCandidate(entry, rots, d, vertical, cols, rows, grid);
     if (!p) { offDeck.push(serial + ": no fit"); continue; }
     mark(grid, p);                                              // occupy cells

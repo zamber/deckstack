@@ -1,0 +1,670 @@
+{
+ "overall_match": true,
+ "results": [
+  {
+   "scenario": "ref-horizontal",
+   "state_orientation": "horizontal",
+   "rev": 403,
+   "match": true,
+   "dom_only": {},
+   "mine_only": {},
+   "strip_dom": [
+    [
+     "dial",
+     "1-3-4",
+     "no fit"
+    ],
+    [
+     "knobs",
+     "1-2-3",
+     "no fit"
+    ],
+    [
+     "rollers",
+     "3-3",
+     "no fit"
+    ]
+   ],
+   "strip_mine": [
+    [
+     "dial",
+     "1-3-4",
+     "no fit"
+    ],
+    [
+     "knobs",
+     "1-2-3",
+     "no fit"
+    ],
+    [
+     "rollers",
+     "3-3",
+     "no fit"
+    ]
+   ],
+   "dom": {
+    "mods": [
+     {
+      "kind": "keys",
+      "slot": "2-3",
+      "rot": 0,
+      "col": 0,
+      "row": 1,
+      "w": 4,
+      "h": 3,
+      "serial": "virtual-01fe",
+      "disc": false
+     },
+     {
+      "kind": "faders",
+      "slot": "1-1-3",
+      "rot": 0,
+      "col": 4,
+      "row": 0,
+      "w": 2,
+      "h": 4,
+      "serial": "virtual-0200",
+      "disc": false
+     }
+    ],
+    "offText": "dial \u00b7 slot 1-3-4 (connector taken / no fit)   knobs \u00b7 slot 1-2-3 (connector taken / no fit)   rollers \u00b7 slot 3-3 (connector taken / no fit)",
+    "orient_label": "orientation: flat (6\u00d74)",
+    "slab": "MasterHub base 6\u00d74"
+   },
+   "mine": {
+    "orientation": "horizontal",
+    "cols": 6,
+    "rows": 4,
+    "placed": [
+     {
+      "kind": "keys",
+      "slot": "2-3",
+      "col": 0,
+      "row": 1,
+      "rot": 0,
+      "w": 4,
+      "h": 3
+     },
+     {
+      "kind": "faders",
+      "slot": "1-1-3",
+      "col": 4,
+      "row": 0,
+      "rot": 0,
+      "w": 2,
+      "h": 4
+     }
+    ],
+    "off": [
+     [
+      "dial",
+      "1-3-4",
+      "no fit"
+     ],
+     [
+      "knobs",
+      "1-2-3",
+      "no fit"
+     ],
+     [
+      "rollers",
+      "3-3",
+      "no fit"
+     ]
+    ]
+   },
+   "devices": [
+    {
+     "connection": "connected",
+     "kind": "keys",
+     "last_seen_rev": 402,
+     "orientation": "horizontal",
+     "pid": 510,
+     "position": 22,
+     "slot": "2-3"
+    },
+    {
+     "connection": "connected",
+     "kind": "faders",
+     "last_seen_rev": 402,
+     "orientation": "horizontal",
+     "pid": 512,
+     "position": 66,
+     "slot": "1-1-3"
+    },
+    {
+     "connection": "connected",
+     "kind": "knobs",
+     "last_seen_rev": 402,
+     "orientation": "horizontal",
+     "pid": 514,
+     "position": 70,
+     "slot": "1-2-3"
+    },
+    {
+     "connection": "connected",
+     "kind": "rollers",
+     "last_seen_rev": 402,
+     "orientation": "horizontal",
+     "pid": 516,
+     "position": 26,
+     "slot": "3-3"
+    },
+    {
+     "connection": "connected",
+     "kind": "dial",
+     "last_seen_rev": 402,
+     "orientation": "horizontal",
+     "pid": 518,
+     "position": 75,
+     "slot": "1-3-4"
+    }
+   ]
+  },
+  {
+   "scenario": "fun-horizontal",
+   "state_orientation": "horizontal",
+   "rev": 406,
+   "match": true,
+   "dom_only": {},
+   "mine_only": {},
+   "strip_dom": [
+    [
+     "faders",
+     "2-3",
+     "no fit"
+    ]
+   ],
+   "strip_mine": [
+    [
+     "faders",
+     "2-3",
+     "no fit"
+    ]
+   ],
+   "dom": {
+    "mods": [
+     {
+      "kind": "keys",
+      "slot": "2-2",
+      "rot": 0,
+      "col": 0,
+      "row": 0,
+      "w": 4,
+      "h": 3,
+      "serial": "virtual-01fe",
+      "disc": false
+     },
+     {
+      "kind": "dial",
+      "slot": "1-1-3",
+      "rot": 0,
+      "col": 4,
+      "row": 2,
+      "w": 2,
+      "h": 2,
+      "serial": "virtual-0206",
+      "disc": false
+     },
+     {
+      "kind": "knobs",
+      "slot": "3-4",
+      "rot": 0,
+      "col": 4,
+      "row": 0,
+      "w": 2,
+      "h": 2,
+      "serial": "virtual-0202",
+      "disc": false
+     },
+     {
+      "kind": "rollers",
+      "slot": "4-2",
+      "rot": 90,
+      "col": 0,
+      "row": 3,
+      "w": 4,
+      "h": 1,
+      "serial": "virtual-0204",
+      "disc": false
+     }
+    ],
+    "offText": "faders \u00b7 slot 2-3 (connector taken / no fit)",
+    "orient_label": "orientation: flat (6\u00d74)",
+    "slab": "MasterHub base 6\u00d74"
+   },
+   "mine": {
+    "orientation": "horizontal",
+    "cols": 6,
+    "rows": 4,
+    "placed": [
+     {
+      "kind": "keys",
+      "slot": "2-2",
+      "col": 0,
+      "row": 0,
+      "rot": 0,
+      "w": 4,
+      "h": 3
+     },
+     {
+      "kind": "dial",
+      "slot": "1-1-3",
+      "col": 4,
+      "row": 2,
+      "rot": 0,
+      "w": 2,
+      "h": 2
+     },
+     {
+      "kind": "knobs",
+      "slot": "3-4",
+      "col": 4,
+      "row": 0,
+      "rot": 0,
+      "w": 2,
+      "h": 2
+     },
+     {
+      "kind": "rollers",
+      "slot": "4-2",
+      "col": 0,
+      "row": 3,
+      "rot": 90,
+      "w": 4,
+      "h": 1
+     }
+    ],
+    "off": [
+     [
+      "faders",
+      "2-3",
+      "no fit"
+     ]
+    ]
+   },
+   "devices": [
+    {
+     "connection": "connected",
+     "kind": "keys",
+     "last_seen_rev": 404,
+     "orientation": "horizontal",
+     "pid": 510,
+     "position": 21,
+     "slot": "2-2"
+    },
+    {
+     "connection": "connected",
+     "kind": "faders",
+     "last_seen_rev": 405,
+     "orientation": "horizontal",
+     "pid": 512,
+     "position": 22,
+     "slot": "2-3"
+    },
+    {
+     "connection": "connected",
+     "kind": "knobs",
+     "last_seen_rev": 405,
+     "orientation": "horizontal",
+     "pid": 514,
+     "position": 27,
+     "slot": "3-4"
+    },
+    {
+     "connection": "connected",
+     "kind": "rollers",
+     "last_seen_rev": 405,
+     "orientation": "horizontal",
+     "pid": 516,
+     "position": 29,
+     "slot": "4-2"
+    },
+    {
+     "connection": "connected",
+     "kind": "dial",
+     "last_seen_rev": 405,
+     "orientation": "horizontal",
+     "pid": 518,
+     "position": 66,
+     "slot": "1-1-3"
+    }
+   ]
+  },
+  {
+   "scenario": "fun-vertical",
+   "state_orientation": "vertical",
+   "rev": 407,
+   "match": true,
+   "dom_only": {},
+   "mine_only": {},
+   "strip_dom": [
+    [
+     "faders",
+     "2-3",
+     "no fit"
+    ]
+   ],
+   "strip_mine": [
+    [
+     "faders",
+     "2-3",
+     "no fit"
+    ]
+   ],
+   "dom": {
+    "mods": [
+     {
+      "kind": "keys",
+      "slot": "2-2",
+      "rot": 0,
+      "col": 0,
+      "row": 0,
+      "w": 4,
+      "h": 3,
+      "serial": "virtual-01fe",
+      "disc": false
+     },
+     {
+      "kind": "dial",
+      "slot": "1-1-3",
+      "rot": 90,
+      "col": 2,
+      "row": 4,
+      "w": 2,
+      "h": 2,
+      "serial": "virtual-0206",
+      "disc": false
+     },
+     {
+      "kind": "knobs",
+      "slot": "3-4",
+      "rot": 90,
+      "col": 0,
+      "row": 4,
+      "w": 2,
+      "h": 2,
+      "serial": "virtual-0202",
+      "disc": false
+     },
+     {
+      "kind": "rollers",
+      "slot": "4-2",
+      "rot": 90,
+      "col": 0,
+      "row": 3,
+      "w": 4,
+      "h": 1,
+      "serial": "virtual-0204",
+      "disc": false
+     }
+    ],
+    "offText": "faders \u00b7 slot 2-3 (connector taken / no fit)",
+    "orient_label": "orientation: vertical (4\u00d76)",
+    "slab": "MasterHub base 4\u00d76"
+   },
+   "mine": {
+    "orientation": "vertical",
+    "cols": 4,
+    "rows": 6,
+    "placed": [
+     {
+      "kind": "keys",
+      "slot": "2-2",
+      "col": 0,
+      "row": 0,
+      "rot": 0,
+      "w": 4,
+      "h": 3
+     },
+     {
+      "kind": "dial",
+      "slot": "1-1-3",
+      "col": 2,
+      "row": 4,
+      "rot": 90,
+      "w": 2,
+      "h": 2
+     },
+     {
+      "kind": "knobs",
+      "slot": "3-4",
+      "col": 0,
+      "row": 4,
+      "rot": 90,
+      "w": 2,
+      "h": 2
+     },
+     {
+      "kind": "rollers",
+      "slot": "4-2",
+      "col": 0,
+      "row": 3,
+      "rot": 90,
+      "w": 4,
+      "h": 1
+     }
+    ],
+    "off": [
+     [
+      "faders",
+      "2-3",
+      "no fit"
+     ]
+    ]
+   },
+   "devices": [
+    {
+     "connection": "connected",
+     "kind": "keys",
+     "last_seen_rev": 406,
+     "orientation": "vertical",
+     "pid": 510,
+     "position": 21,
+     "slot": "2-2"
+    },
+    {
+     "connection": "connected",
+     "kind": "faders",
+     "last_seen_rev": 406,
+     "orientation": "vertical",
+     "pid": 512,
+     "position": 22,
+     "slot": "2-3"
+    },
+    {
+     "connection": "connected",
+     "kind": "knobs",
+     "last_seen_rev": 406,
+     "orientation": "vertical",
+     "pid": 514,
+     "position": 27,
+     "slot": "3-4"
+    },
+    {
+     "connection": "connected",
+     "kind": "rollers",
+     "last_seen_rev": 406,
+     "orientation": "vertical",
+     "pid": 516,
+     "position": 29,
+     "slot": "4-2"
+    },
+    {
+     "connection": "connected",
+     "kind": "dial",
+     "last_seen_rev": 406,
+     "orientation": "vertical",
+     "pid": 518,
+     "position": 66,
+     "slot": "1-1-3"
+    }
+   ]
+  },
+  {
+   "scenario": "remap-horizontal",
+   "state_orientation": "horizontal",
+   "rev": 410,
+   "match": true,
+   "dom_only": {},
+   "mine_only": {},
+   "strip_dom": [
+    [
+     "faders",
+     "2-3",
+     "no fit"
+    ],
+    [
+     "knobs",
+     "4-4",
+     "no fit"
+    ]
+   ],
+   "strip_mine": [
+    [
+     "faders",
+     "2-3",
+     "no fit"
+    ],
+    [
+     "knobs",
+     "4-4",
+     "no fit"
+    ]
+   ],
+   "dom": {
+    "mods": [
+     {
+      "kind": "keys",
+      "slot": "2-2",
+      "rot": 0,
+      "col": 0,
+      "row": 0,
+      "w": 4,
+      "h": 3,
+      "serial": "virtual-01fe",
+      "disc": false
+     },
+     {
+      "kind": "dial",
+      "slot": "1-1-3",
+      "rot": 0,
+      "col": 4,
+      "row": 2,
+      "w": 2,
+      "h": 2,
+      "serial": "virtual-0206",
+      "disc": false
+     },
+     {
+      "kind": "rollers",
+      "slot": "1-1-4",
+      "rot": 90,
+      "col": 0,
+      "row": 3,
+      "w": 4,
+      "h": 1,
+      "serial": "virtual-0204",
+      "disc": false
+     }
+    ],
+    "offText": "faders \u00b7 slot 2-3 (connector taken / no fit)   knobs \u00b7 slot 4-4 (connector taken / no fit)",
+    "orient_label": "orientation: flat (6\u00d74)",
+    "slab": "MasterHub base 6\u00d74"
+   },
+   "mine": {
+    "orientation": "horizontal",
+    "cols": 6,
+    "rows": 4,
+    "placed": [
+     {
+      "kind": "keys",
+      "slot": "2-2",
+      "col": 0,
+      "row": 0,
+      "rot": 0,
+      "w": 4,
+      "h": 3
+     },
+     {
+      "kind": "dial",
+      "slot": "1-1-3",
+      "col": 4,
+      "row": 2,
+      "rot": 0,
+      "w": 2,
+      "h": 2
+     },
+     {
+      "kind": "rollers",
+      "slot": "1-1-4",
+      "col": 0,
+      "row": 3,
+      "rot": 90,
+      "w": 4,
+      "h": 1
+     }
+    ],
+    "off": [
+     [
+      "faders",
+      "2-3",
+      "no fit"
+     ],
+     [
+      "knobs",
+      "4-4",
+      "no fit"
+     ]
+    ]
+   },
+   "devices": [
+    {
+     "connection": "connected",
+     "kind": "keys",
+     "last_seen_rev": 407,
+     "orientation": "horizontal",
+     "pid": 510,
+     "position": 21,
+     "slot": "2-2"
+    },
+    {
+     "connection": "connected",
+     "kind": "faders",
+     "last_seen_rev": 407,
+     "orientation": "horizontal",
+     "pid": 512,
+     "position": 22,
+     "slot": "2-3"
+    },
+    {
+     "connection": "connected",
+     "kind": "knobs",
+     "last_seen_rev": 408,
+     "orientation": "horizontal",
+     "pid": 514,
+     "position": 31,
+     "slot": "4-4"
+    },
+    {
+     "connection": "connected",
+     "kind": "rollers",
+     "last_seen_rev": 409,
+     "orientation": "horizontal",
+     "pid": 516,
+     "position": 67,
+     "slot": "1-1-4"
+    },
+    {
+     "connection": "connected",
+     "kind": "dial",
+     "last_seen_rev": 407,
+     "orientation": "horizontal",
+     "pid": 518,
+     "position": 66,
+     "slot": "1-1-3"
+    }
+   ]
+  }
+ ]
+}
