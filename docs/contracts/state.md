@@ -71,7 +71,9 @@ the *kind slot* (`keys`, `dial`, `knobs.0`), not the serial, so any module in an
 a known `(slot, orientation)` key hot-plugs, the daemon re-handshakes (≥ 600 ms settle,
 double command) and re-pushes the cached frames/LEDs keyed by position, idempotently.
 Two same-kind modules: `keys` mirrors; a second knob/fader/roller set addresses by
-serial suffix (`upstream/PROTOCOL.md:130-139`).
+serial suffix (`upstream/PROTOCOL.md:130-139`). The consumer-facing model of this section
+— grid shapes, the placement matrix semantics, tile rotation, reconnect handling and the
+`deck/device/*` event payloads — is `docs/contracts/placement.md` (DS-133).
 
 ## 2. Bindings representation (S2)
 

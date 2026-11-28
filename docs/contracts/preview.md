@@ -5,7 +5,9 @@ Normative schemas: `schemas/preview.json` (routes + WS messages) and
 `tests/fixtures/preview-examples.json` (validated by `sh tests/fixtures/validate.sh`).
 Transport parent contract: `docs/contracts/ipc.md` §1.1. Design: ADR-019. Scope:
 debug-only endpoint inside the no-UI scope of `docs/00-scope.md` delta 4 / ADR-014 —
-it is **not** a UI deliverable and does not amend delta 4.
+it is **not** a UI deliverable and does not amend delta 4. The deck placement /
+orientation / reconnect model that `state.devices` and the `deck/device/*` topics carry
+is specified in `docs/contracts/placement.md` (DS-133).
 
 ## 1. What this is
 
@@ -26,7 +28,10 @@ deck state without any risk of mutation:
 - `GET /preview/api/state` — `{rev, controls, bindings, plugins, devices}` snapshot.
 - `GET /preview/ws` — WebSocket: on connect the server sends `preview.hello` then
   `preview.snapshot` (`{rev, state, actions}`); the client may then `subscribe` /
-  `unsubscribe` / `get` / `ping` (see §4) and receives live bus `event` frames.
+  `unsubscribe` / `get` / `ping` (see §4) and receives live bus `event` frames. The
+  `preview.hello` `note` advertises the recommended subscriptions: the `/devices`
+  state path (deck placement) and the `/deck/device/*` topic pattern (device
+  connect/disconnect/moved/orientation) — see §4 and `docs/contracts/placement.md`.
 
 ## 2. Localhost-only and auth (T7)
 
@@ -72,6 +77,15 @@ Server→client: `preview.hello {op, protocol:1, rev, server, read_only:true}`,
 (pong/value/subscribed/unsubscribed), `event {op:"event", path, rev?, value?|topic?,
 payload?}` (the historical event shape, `docs/contracts/ipc.md` §2), and
 `error {op:"error", id?, error:{code, message}}`.
+
+**Advertised subscriptions (DS-133):** the `preview.hello` `note` field names the two
+subscriptions a deck-map consumer needs — the `/devices` state path
+(`{"op":"subscribe","path":"/devices"}`, events on `/devices/<serial>` with `rev`) and the
+device-lifecycle topic pattern `{"op":"subscribe","path":"/deck/device/*"}`
+(`deck/device/<serial>/{connected,disconnected,orientation,moved}`, topic events with
+`payload`, no `rev`). Payloads and the placement/reconnect model:
+`docs/contracts/placement.md` §6/§7. Any other state path (`/controls`, `/bindings`,
+`/plugins`, …) or topic root (`/deck/…`, `/app/…`, `/daemon/…`) subscribes the same way.
 
 ## 5. Enablement (default-off)
 

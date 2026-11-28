@@ -7,7 +7,7 @@ R3/R4/R8. Design: ADR-007, D07. Binding schema: `schemas/binding.json`. Fixes S3
 ```
 deck/control/<control>/<gesture>     control: keys.0 | dial | knobs.0 | faders.2 | rollers.1
                                      gesture: down | up | long | double | rotate | slide | value
-deck/device/<serial>/<event>         connected | disconnected | orientation | faders
+deck/device/<serial>/<event>         connected | disconnected | orientation | moved | faders
 deck/system/<event>                  start | stop | rev | binding-error | exec | crash-recovered
 daemon/<event>                       start | stop | reload        (daemon lifecycle namespace)
 app/<sender>/<topic>                 any external program (ds emit app/focus/changed …)
@@ -32,6 +32,11 @@ task (`ds-vdevctl inject` on the virtual device, real HID in phase 2):
 | roller notch | `deck/control/rollers.<i>/rotate` | `{"control","index","delta"}` |
 | fader value diff | `deck/control/faders.<i>/slide` | `{"control","index","value"}` |
 | base orientation | `deck/device/<serial>/orientation` | `{"orientation"}` |
+
+The device-lifecycle payloads — `connected`/`moved` carry the DS-112 placement identity
+`{"device"?, "kind", "pid", "slot", "position", "orientation"}`, `disconnected` is empty —
+and the consumer model for them (placement matrix, reconnect handling, `/devices`
+subscription) are specified in `docs/contracts/placement.md` §6/§7 (DS-133).
 
 `long`/`double` need hold/double timing and are synthesized later (DS-042).
 

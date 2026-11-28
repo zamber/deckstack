@@ -20,7 +20,11 @@
 //! - `/preview/api/state` → 200 `application/json` — `{rev, controls, bindings,
 //!   plugins, devices}` snapshot;
 //! - `/preview/ws` → WebSocket upgrade: `preview.hello` + `preview.snapshot` on
-//!   connect, then live bus events for the client's subscriptions.
+//!   connect, then live bus events for the client's subscriptions. The `preview.hello`
+//!   `note` advertises the recommended subscriptions (DS-133): the `/devices` state path
+//!   (deck placement) and the `/deck/device/*` topic pattern
+//!   (`deck/device/<serial>/{connected,disconnected,orientation,moved}` — see
+//!   `docs/contracts/placement.md`).
 //!
 //! Enablement: default-off. Started only when `ds-daemon run --preview` was given or
 //! `/policy/preview` was `true` at boot; `/policy/preview=false` disables it live
@@ -497,13 +501,21 @@ impl PreviewServer {
             stream: Mutex::new(stream.try_clone().expect("clone ws stream")),
         });
         let mut subs: Vec<u64> = Vec::new();
-        // hello + snapshot (read-only surface, protocol 1)
+        // hello + snapshot (read-only surface, protocol 1). The hello `note` carries the
+        // DS-133 advertisement: which subscriptions a deck-map consumer needs — the
+        // `/devices` state path and the `/deck/device/*` device-lifecycle topics
+        // (`docs/contracts/placement.md` §7). It stays a plain string so the frame remains
+        // valid against `schemas/preview.json` `wsHello` (`note` is the free-form field).
         let rev = self.state.rev().unwrap_or(0);
         if writer
             .send(json!({
                 "op": "preview.hello", "protocol": 1, "rev": rev,
                 "server": crate::server_name(), "read_only": true,
-                "note": "read-only debug surface: ping/get/subscribe/unsubscribe/frame (read-only)",
+                "note": "read-only debug surface: ops ping/get/subscribe/unsubscribe/frame; \
+                         subscribe /devices (deck placement state) and /deck/device/* \
+                         (deck/device/<serial>/{connected,disconnected,orientation,moved} \
+                         lifecycle events), or any other state path / topic pattern — \
+                         docs/contracts/preview.md §4 + docs/contracts/placement.md",
             }))
             .is_err()
         {
@@ -1297,6 +1309,93 @@ mod tests {
         assert_eq!(r["value"], json!("hover-me"));
         ws.send_text(&json!({"id": 4, "op": "ping"}));
         assert_eq!(ws.recv()["pong"], json!(true));
+
+        state.stop();
+        st.join().unwrap();
+    }
+
+    /// DS-133: the hello advertises the `/devices` subscribe path and the
+    /// `deck/device/<serial>/{connected,disconnected,orientation,moved}` topics, and both
+    /// subscriptions actually deliver their events on `/preview/ws`
+    /// (`docs/contracts/placement.md` §7).
+    #[test]
+    fn hello_advertises_devices_path_and_device_lifecycle_topics() {
+        let (_tmp, srv, state, st, bus) = boot();
+        let port = srv.port();
+        let token = token_of(&_tmp);
+        let mut ws = WsClient::connect(port, &token, "127.0.0.1");
+        let hello = ws.recv();
+        assert_eq!(hello["op"], json!("preview.hello"));
+        assert_eq!(hello["read_only"], json!(true));
+        let note = hello["note"].as_str().expect("hello carries a note");
+        assert!(note.contains("/devices"), "{note}");
+        assert!(note.contains("/deck/device/*"), "{note}");
+        assert!(
+            note.contains("deck/device/<serial>/{connected,disconnected,orientation,moved}"),
+            "{note}"
+        );
+        assert_eq!(ws.recv()["op"], json!("preview.snapshot"));
+
+        // the /devices subscribe path: a registry-style state write streams as a state event
+        ws.send_text(&json!({"id": 1, "op": "subscribe", "path": "/devices"}));
+        let ack = ws.recv();
+        assert_eq!(ack["op"], json!("preview.result"));
+        assert_eq!(ack["subscribed"], json!("/devices"));
+        let rev0 = state.rev().unwrap();
+        state
+            .set(ds_state::Transaction::new(vec![ds_state::Op::set(
+                "/devices/SN-0001",
+                json!({"kind": "knobs", "pid": 514, "slot": "1-4-3", "position": 78,
+                       "orientation": "horizontal", "connection": "connected"}),
+            )]))
+            .unwrap();
+        let ev = ws.recv();
+        assert_eq!(ev["op"], json!("event"));
+        assert_eq!(ev["path"], json!("/devices/SN-0001"));
+        assert_eq!(ev["value"]["slot"], json!("1-4-3"));
+        assert_eq!(ev["value"]["position"], json!(78));
+        assert_eq!(ev["rev"], json!(rev0 + 1));
+
+        // the /deck/device/* topic pattern: lifecycle events stream as topic events
+        ws.send_text(&json!({"id": 2, "op": "subscribe", "path": "/deck/device/*"}));
+        let ack = ws.recv();
+        assert_eq!(ack["subscribed"], json!("/deck/device/*"));
+        bus.publish(crate::router::device_event(
+            "SN-0001",
+            "connected",
+            json!({"device": "virtual:", "kind": "knobs", "pid": 514, "slot": "1-4-3",
+                   "position": 78, "orientation": "horizontal"}),
+        ));
+        let ev = ws.recv();
+        assert_eq!(ev["op"], json!("event"));
+        assert_eq!(ev["topic"], json!("deck/device/SN-0001/connected"));
+        assert_eq!(ev["path"], json!("/deck/device/SN-0001/connected"));
+        assert_eq!(ev["payload"]["slot"], json!("1-4-3"));
+        assert!(ev.get("rev").is_none(), "topic events carry no rev: {ev}");
+
+        bus.publish(crate::router::device_event(
+            "SN-0001",
+            "moved",
+            json!({"kind": "knobs", "pid": 514, "slot": "1-2-3", "position": 70,
+                   "orientation": "horizontal"}),
+        ));
+        let ev = ws.recv();
+        assert_eq!(ev["topic"], json!("deck/device/SN-0001/moved"));
+        assert_eq!(ev["payload"]["position"], json!(70));
+
+        bus.publish(crate::router::device_event(
+            "SN-0001",
+            "orientation",
+            json!({"orientation": "vertical"}),
+        ));
+        let ev = ws.recv();
+        assert_eq!(ev["topic"], json!("deck/device/SN-0001/orientation"));
+        assert_eq!(ev["payload"], json!({"orientation": "vertical"}));
+
+        bus.publish(crate::router::device_event("SN-0001", "disconnected", json!({})));
+        let ev = ws.recv();
+        assert_eq!(ev["topic"], json!("deck/device/SN-0001/disconnected"));
+        assert_eq!(ev["payload"], json!({}));
 
         state.stop();
         st.join().unwrap();

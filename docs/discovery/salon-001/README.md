@@ -146,8 +146,12 @@ slots. `connector-map-ref-labeled.csv` has the raw rows.
 
 2026-11-28. `placement-matrix.json` maps every observed `(module_kind, slot)` seating of
 the five labeled CSVs to its placement on the base's flat 6x4 cell grid:
-`"<kind>@<slot>": {"col", "row", "rot" (or "rotations"), "confidence"}`. `validate_matrix.py`
-(stdlib only) re-checks the file against the CSVs and this README:
+`"<kind>@<slot>": {"col", "row", "rot" (or "rotations"), "confidence"}`. The
+consumer-facing semantics of this file — connector cell = the module's outward corner,
+the cross-position corner-indicator rule, tile rotation, the vertical transpose, and how a
+reconnecting module takes over its cell — are specified in `docs/contracts/placement.md`
+(DS-133); `validate_matrix.py` (stdlib only) re-checks the file against the CSVs and this
+README:
 
     $ python3 docs/discovery/salon-001/validate_matrix.py
     placement-matrix.json: 57 entries; per kind {'dial': 1, 'faders': 12, 'keys': 11, 'knobs': 16, 'rollers': 17}; confidence {'derived': 52, 'verified': 5}
