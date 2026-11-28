@@ -78,8 +78,26 @@ pub fn is_topic_root(seg: &str) -> bool {
 
 /// Characters allowed in a raw topic/pattern segment (the schema's topic pattern allows
 /// the same set plus `.` after the root; `.` also separates matching segments).
-fn valid_segment_char(c: char) -> bool {
+pub fn valid_segment_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '*' | '.')
+}
+
+/// Topic-safe spelling of a `deck/device/<serial>/…` serial segment: real USB serials
+/// (alnum) pass through unchanged; any other byte — e.g. the OS-path fallback id
+/// `3-2.2.2:1.0` a wedged module gets when its serial is unreadable — is mapped to `_`,
+/// because `.` separates topic segments and `:` is not a valid segment char, so the raw
+/// path would produce an invalid (and in debug builds panicking) topic (DS-134).
+pub fn topic_safe_serial(serial: &str) -> String {
+    serial
+        .chars()
+        .map(|c| {
+            if valid_segment_char(c) && c != '.' && c != '/' && c != '*' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
 }
 
 /// Split a topic (or pattern) into its matching segments: `/` and `.` both separate.

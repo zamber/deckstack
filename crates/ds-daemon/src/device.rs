@@ -49,7 +49,7 @@ use ds_device::uri::DeviceUri;
 use ds_protocol::{LedMode, LedTarget, ModuleKind, Orientation};
 use mh_device::ModuleId;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -648,6 +648,20 @@ const RESCAN_BUSY: Duration = Duration::from_secs(1);
 /// Wait before re-opening after the device went away (the replug budget is ≤ 5 s end to end).
 const RESCAN_DOWN: Duration = Duration::from_millis(500);
 
+/// DS-134: the deck set of one hid enumeration — the `(serial, slot)` identity of every
+/// attached module. The connected-loop rescan compares the live enumeration against the
+/// set recorded at connect; a module re-attached (hot-plugged) after the connect is not
+/// open on the transport and was invisible to the rescan before (SALON-003: the module
+/// stayed "disconnected" in /devices until a daemon restart).
+pub(crate) type DeckSet = HashSet<(String, Option<Slot>)>;
+
+/// The deck set of one hid enumeration: `(serial, slot)` per attached module.
+pub(crate) fn hid_deck_set(list: &[ds_device::hid::HidModuleInfo]) -> DeckSet {
+    list.iter()
+        .map(|m| (m.module_id.serial.clone(), m.slot.clone()))
+        .collect()
+}
+
 /// The DS-112 schema spelling of a module kind in `/devices/<serial>` (`m0-base` for the
 /// base MCU; the `$defs.device` kind enum).
 pub fn device_kind_name(kind: ModuleKind) -> &'static str {
@@ -770,6 +784,9 @@ struct ConnectEnv<'a> {
     latest: &'a HashMap<String, DevicePush>,
     limits: &'a RateLimits,
     orientation: Orientation,
+    /// DS-134: the deck set recorded at this connect (`hid:` only; `None` otherwise) —
+    /// the connected-loop rescan compares the live enumeration against it.
+    deck: &'a mut Option<DeckSet>,
 }
 
 /// One live connection: the open transport, the handshaken module ids, and the DS-112
@@ -784,7 +801,28 @@ struct LiveConnection {
 /// the first read) of every module, publish one `connected` event per module with its
 /// (slot, position, orientation) identity, attach the transport to the LED lane and the
 /// frame service, and re-push the cached targets. Returns the live connection.
-fn connect_once(uri: &DeviceUri, env: &ConnectEnv) -> Option<LiveConnection> {
+fn connect_once(uri: &DeviceUri, env: &mut ConnectEnv) -> Option<LiveConnection> {
+    // DS-134: record the enumerated deck set BEFORE opening — the connected-loop rescan
+    // compares the live enumeration against this set, so a module hot-plugged after this
+    // connect (or reseated to another connector, which changes its slot) is detected and
+    // triggers a reconnect. Recorded before the open so a module appearing between the
+    // two enumerations still yields a diff on the next rescan (it converges on the
+    // reconnect, which records the new set).
+    if uri.scheme() == "hid" {
+        match ds_device::hid::enumerate() {
+            Ok(list) => *env.deck = Some(hid_deck_set(&list)),
+            Err(e) => {
+                *env.deck = None;
+                lifecycle::log(
+                    "warn",
+                    "ds-daemon::device",
+                    &format!("connect: hid enumeration failed ({e}); deck-change rescan off until it succeeds"),
+                );
+            }
+        }
+    } else {
+        *env.deck = None;
+    }
     let transport: Arc<dyn Transport> = match ds_device::open(uri) {
         Ok(t) => Arc::from(t),
         Err(e) => {
@@ -877,6 +915,12 @@ struct LoopState<'a> {
     latest: &'a mut HashMap<String, DevicePush>,
     orientation: &'a mut Orientation,
     slots: &'a mut HashMap<ModuleKind, Slot>,
+    /// DS-134: the deck set recorded at connect (`hid:` only) — the rescan diff target.
+    deck: &'a mut Option<DeckSet>,
+    /// DS-134: set when the rescan detected a deck change while the transport was still
+    /// alive — the caller then reconnects immediately (no down-delay), so a re-attached
+    /// module is registered within the ≤ 2 s budget instead of after RESCAN_DOWN.
+    reconnect_now: bool,
     limits: &'a RateLimits,
     led: &'a crate::led::LedLane,
 }
@@ -953,6 +997,50 @@ fn service_connected(transport: &Arc<dyn Transport>, ids: &[ModuleId], st: &mut 
         let now = Instant::now();
         if now >= next_rescan {
             next_rescan = now + RESCAN_BUSY;
+            // DS-134: enumerate the attached hid modules and compare with the deck set
+            // recorded at connect. A module re-attached (hot-plugged) after the connect
+            // is NOT open on this transport — without this comparison the rescan never
+            // sees it and the module stays "disconnected" in /devices forever (SALON-003:
+            // disconnects registered, reconnects did not, until a daemon restart).
+            if let Some(recorded) = st.deck.as_ref() {
+                match ds_device::hid::enumerate() {
+                    Ok(list) => {
+                        let now_set = hid_deck_set(&list);
+                        if &now_set != recorded {
+                            let mut diff: Vec<String> = now_set
+                                .iter()
+                                .filter(|p| !recorded.contains(p))
+                                .map(|(s, sl)| {
+                                    format!("+{}:{}", s, sl.as_ref().map(|x| x.as_str()).unwrap_or("?"))
+                                })
+                                .collect();
+                            diff.extend(recorded.iter().filter(|p| !now_set.contains(p)).map(
+                                |(s, sl)| {
+                                    format!("-{}:{}", s, sl.as_ref().map(|x| x.as_str()).unwrap_or("?"))
+                                },
+                            ));
+                            diff.sort();
+                            lifecycle::log(
+                                "warn",
+                                "ds-daemon::device",
+                                &format!(
+                                    "rescan: deck changed ({} enumerated vs {} recorded: {}); reconnecting",
+                                    now_set.len(),
+                                    recorded.len(),
+                                    diff.join(", ")
+                                ),
+                            );
+                            st.reconnect_now = true;
+                            return true;
+                        }
+                    }
+                    Err(e) => lifecycle::log(
+                        "warn",
+                        "ds-daemon::device",
+                        &format!("rescan enumeration failed: {e}"),
+                    ),
+                }
+            }
             // DS-112: re-read the base orientation (feature 0x35). The tilt switch
             // heartbeats ~2 reports/s on hardware; polling also recovers a broadcast lost
             // in a reconnect window, and a rotation re-keys every module's position.
@@ -1069,6 +1157,9 @@ fn run_loop(
     // placement change (latest-frame-wins; panel and key images stay mutually exclusive).
     let mut latest: HashMap<String, DevicePush> = HashMap::new();
     let mut orientation = Orientation::Horizontal;
+    // DS-134: the deck set recorded at the last successful connect (`hid:` only); the
+    // connected-loop rescan compares the live enumeration against it.
+    let mut deck: Option<DeckSet> = None;
     let Some(uri) = device else {
         *status.lock().unwrap() = Some("none".to_string());
         lifecycle::log("info", "ds-daemon::device", "no device (--device none)");
@@ -1092,7 +1183,7 @@ fn run_loop(
         if shutdown.get() {
             break;
         }
-        let env = ConnectEnv {
+        let mut env = ConnectEnv {
             bus: &bus,
             status: &status,
             led: &led,
@@ -1100,8 +1191,9 @@ fn run_loop(
             latest: &latest,
             limits: &limits,
             orientation,
+            deck: &mut deck,
         };
-        let Some(mut conn) = connect_once(&uri, &env) else {
+        let Some(mut conn) = connect_once(&uri, &mut env) else {
             if sleep_or_shutdown(&shutdown, RESCAN_DOWN) {
                 break;
             }
@@ -1117,6 +1209,8 @@ fn run_loop(
             latest: &mut latest,
             orientation: &mut orientation,
             slots: &mut conn.slots,
+            deck: &mut deck,
+            reconnect_now: false,
             limits: &limits,
             led: &led,
         };
@@ -1140,7 +1234,16 @@ fn run_loop(
             frames.set_transport(None);
         }
         let _ = transport.close();
-        if !gone || sleep_or_shutdown(&shutdown, RESCAN_DOWN) {
+        // DS-134: a deck change found by the rescan while the transport was still alive
+        // needs no down-delay — the modules are present, so reconnect immediately and the
+        // re-attached module is registered (connected event + /devices upsert) within the
+        // ≤ 2 s budget: 1 s rescan tick + open/handshake, no RESCAN_DOWN on top.
+        let wait = if st.reconnect_now {
+            Duration::ZERO
+        } else {
+            RESCAN_DOWN
+        };
+        if !gone || sleep_or_shutdown(&shutdown, wait) {
             break 'reconnect;
         }
     }
@@ -1400,6 +1503,48 @@ mod tests {
             // the mock stands in for a whole deck: every kind resolves to its virtual id
             Some(virtual_module_id(kind))
         }
+    }
+
+    fn hid_info(kind: ModuleKind, serial: &str, slot: Option<&str>) -> ds_device::hid::HidModuleInfo {
+        ds_device::hid::HidModuleInfo {
+            info: module_info(kind),
+            path: std::ffi::CString::new("3-2.1.4.3:1.0").unwrap(),
+            serial: Some(serial.to_string()),
+            product_string: None,
+            slot: slot.and_then(|s| Slot::parse(s)),
+            module_id: ModuleId {
+                kind,
+                serial: serial.to_string(),
+            },
+        }
+    }
+
+    #[test]
+    fn hid_deck_set_detects_hotplug_reseat_and_unplug() {
+        // DS-134 regression: the connected-loop rescan compares hid_deck_set(now) against
+        // the set recorded at connect — a re-attached module (add), a reseat (slot change
+        // under the SAME serial) and an unplug (remove) must all read as a change; an
+        // unchanged deck must not (no reconnect churn).
+        let base = hid_info(ModuleKind::Base, "MHBS", Some("1-4-4"));
+        let knobs = hid_info(ModuleKind::Knobs, "MHKN", Some("1-4-3"));
+        let recorded = hid_deck_set(&[base.clone(), knobs.clone()]);
+        // unchanged -> equal (same set, order-independent)
+        assert_eq!(hid_deck_set(&[knobs.clone(), base.clone()]), recorded);
+        // hot-plug / re-attach: a rollers module appears -> change
+        let rollers = hid_info(ModuleKind::Rollers, "MHRR", Some("3-2"));
+        assert_ne!(hid_deck_set(&[base.clone(), knobs.clone(), rollers]), recorded);
+        // reseat to another connector: same serial, new slot -> change
+        let reseated = hid_info(ModuleKind::Knobs, "MHKN", Some("3-4"));
+        assert_ne!(hid_deck_set(&[base.clone(), reseated]), recorded);
+        // unplug: knobs gone -> change
+        assert_ne!(hid_deck_set(&[base.clone()]), recorded);
+        // everything unplugged -> change
+        assert_ne!(hid_deck_set(&[]), recorded);
+        // a module without a port path is tracked by its serial alone
+        let noslot = hid_info(ModuleKind::Knobs, "MHKN", None);
+        let noslot_set = hid_deck_set(&[base.clone(), noslot.clone()]);
+        assert_ne!(noslot_set, recorded);
+        assert_eq!(hid_deck_set(&[base.clone(), noslot]), noslot_set);
     }
 
     #[test]

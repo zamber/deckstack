@@ -173,8 +173,12 @@ impl Pattern {
     }
 }
 
-/// A `deck/device/<serial>/<event>` lifecycle event.
+/// A `deck/device/<serial>/<event>` lifecycle event. The serial is passed through
+/// [`topics::topic_safe_serial`] first: a module whose USB serial is unreadable is
+/// identified by its OS path (`3-2.2.2:1.0`), which is not a legal topic segment —
+/// publishing it raw used to panic the device thread (DS-134).
 pub fn device_event(serial: &str, event: &str, payload: Value) -> Event {
+    let serial = topics::topic_safe_serial(serial);
     let topic = format!("deck/device/{serial}/{event}");
     debug_assert!(
         topics::validate_topic(&topic).is_ok(),
@@ -459,5 +463,30 @@ mod tests {
         );
         assert_eq!(ev.subject(), "deck/device/virtual-0102/connected");
         topics::validate_topic(ev.subject()).unwrap();
+    }
+
+    #[test]
+    fn device_event_survives_a_path_fallback_serial() {
+        // DS-134: a wedged module whose USB serial is unreadable is identified by its
+        // OS path (enumerate::module_id_for), e.g. `3-2.2.2:1.0`. `.` separates topic
+        // segments and `:` is not a valid segment char, so the raw path must never reach
+        // the topic — it used to panic the ds-device thread (debug_assert) and kill the
+        // daemon (SALON-003, 19:57:09).
+        for serial in ["3-2.2.2:1.0", "/dev/bus/usb/003/016", "a/b*c.d:e"] {
+            let ev = device_event(serial, "connected", json!({}));
+            let topic = ev.subject();
+            topics::validate_topic(topic).unwrap_or_else(|e| panic!("{serial:?} -> {topic:?}: {e}"));
+            assert_eq!(topic, format!("deck/device/{}/connected", topics::topic_safe_serial(serial)));
+            assert!(topic.starts_with("deck/device/"));
+            assert!(topic.ends_with("/connected"));
+            // exactly 4 segments: deck / device / serial / event
+            assert_eq!(topics::segments(topic).len(), 4, "{topic:?}");
+        }
+        // real serials pass through unchanged
+        assert_eq!(topics::topic_safe_serial("MHKB03AA221252301767"), "MHKB03AA221252301767");
+        assert_eq!(topics::topic_safe_serial("virtual-01fe"), "virtual-01fe");
+        assert_eq!(topics::topic_safe_serial("3-2.2.2:1.0"), "3-2_2_2_1_0");
+        // the sanitized serial is also a legal /devices/<serial> state path segment
+        assert!(Path::parse(&format!("/devices/{}", topics::topic_safe_serial("3-2.2.2:1.0"))).is_ok());
     }
 }

@@ -1,0 +1,50 @@
+<!DOCTYPE html><html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>deckstack preview — deck map &amp; plugin action mappings (DS-121)</title>
+<link rel="stylesheet" href="style.css?v=6">
+</head>
+<body>
+<header>
+  <h1>deckstack preview</h1>
+  <div id="conn" class="conn conn-up">connected</div>
+  <div id="rev" class="rev">rev 719261 · ws</div>
+</header>
+
+<section id="connect-panel" class="connect-panel hidden">
+  <p>
+    Connect to the daemon’s loopback <code>/preview</code> surface
+    (start it with <code>ds-daemon run --preview</code>; the port is in
+    <code>&lt;data-dir&gt;/http.port</code>, the token in <code>&lt;data-dir&gt;/token</code>).
+    Or pass them in the URL: <code>?token=…&amp;port=…</code>
+  </p>
+  <label>port <input id="cfg-port" type="number" min="1" max="65535" placeholder="e.g. 37841"></label>
+  <label>token <input id="cfg-token" type="password" placeholder="install token" autocomplete="off"></label>
+  <button id="cfg-connect">connect</button>
+</section>
+
+<main>
+  <section class="deck-wrap" style="flex-basis:100%">
+
+    <h2>deck <span id="orientation" class="badge">orientation: vertical (4×6)</span> <span id="devcount" class="badge">devices: 5</span></h2>
+    <svg id="deck" role="img" aria-label="base connector grid with modules" viewBox="0 0 1256 1464"><defs><linearGradient id="ds-board" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#25242c" stop-opacity="1"></stop><stop offset="1" stop-color="#121116" stop-opacity="1"></stop></linearGradient><linearGradient id="ds-bevel" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#34343c" stop-opacity="1"></stop><stop offset="0.35" stop-color="#16161a" stop-opacity="1"></stop><stop offset="1" stop-color="#060607" stop-opacity="1"></stop></linearGradient><linearGradient id="ds-mod" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1b1b20" stop-opacity="1"></stop><stop offset="1" stop-color="#111115" stop-opacity="1"></stop></linearGradient><linearGradient id="ds-hl" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff" stop-opacity="0.16"></stop><stop offset="0.3" stop-color="#ffffff" stop-opacity="0.04"></stop><stop offset="1" stop-color="#ffffff" stop-opacity="0.015"></stop></linearGradient><linearGradient id="ds-recess" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#000000" stop-opacity="0.9"></stop><stop offset="0.5" stop-color="#000000" stop-opacity="0.3"></stop><stop offset="1" stop-color="#ffffff" stop-opacity="0.09"></stop></linearGradient><linearGradient id="ds-cyl" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#040405" stop-opacity="1"></stop><stop offset="0.2" stop-color="#2c2b33" stop-opacity="1"></stop><stop offset="0.4" stop-color="#72717d" stop-opacity="1"></stop><stop offset="0.56" stop-color="#3b3a43" stop-opacity="1"></stop><stop offset="1" stop-color="#040405" stop-opacity="1"></stop></linearGradient><linearGradient id="ds-thumb" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4a4954" stop-opacity="1"></stop><stop offset="0.5" stop-color="#24232b" stop-opacity="1"></stop><stop offset="1" stop-color="#15141a" stop-opacity="1"></stop></linearGradient><radialGradient id="ds-knob" cx="0.38" cy="0.3" r="0.8"><stop offset="0" stop-color="#55545f"></stop><stop offset="0.55" stop-color="#26252d"></stop><stop offset="1" stop-color="#0f0f13"></stop></radialGradient></defs><g class="base"><rect x="424" y="424" width="408" height="616" rx="18" class="slab" fill="url(#ds-board)"></rect><rect x="424" y="424" width="96" height="96" class="gridcell"></rect><rect x="528" y="424" width="96" height="96" class="gridcell"></rect><rect x="632" y="424" width="96" height="96" class="gridcell"></rect><rect x="736" y="424" width="96" height="96" class="gridcell"></rect><rect x="424" y="528" width="96" height="96" class="gridcell"></rect><rect x="528" y="528" width="96" height="96" class="gridcell"></rect><rect x="632" y="528" width="96" height="96" class="gridcell"></rect><rect x="736" y="528" width="96" height="96" class="gridcell"></rect><rect x="424" y="632" width="96" height="96" class="gridcell"></rect><rect x="528" y="632" width="96" height="96" class="gridcell"></rect><rect x="632" y="632" width="96" height="96" class="gridcell"></rect><rect x="736" y="632" width="96" height="96" class="gridcell"></rect><rect x="424" y="736" width="96" height="96" class="gridcell"></rect><rect x="528" y="736" width="96" height="96" class="gridcell"></rect><rect x="632" y="736" width="96" height="96" class="gridcell"></rect><rect x="736" y="736" width="96" height="96" class="gridcell"></rect><rect x="424" y="840" width="96" height="96" class="gridcell"></rect><rect x="528" y="840" width="96" height="96" class="gridcell"></rect><rect x="632" y="840" width="96" height="96" class="gridcell"></rect><rect x="736" y="840" width="96" height="96" class="gridcell"></rect><rect x="424" y="944" width="96" height="96" class="gridcell"></rect><rect x="528" y="944" width="96" height="96" class="gridcell"></rect><rect x="632" y="944" width="96" height="96" class="gridcell"></rect><rect x="736" y="944" width="96" height="96" class="gridcell"></rect><text x="436" y="444" class="slab-label">MasterHub base 4×6</text></g><text x="12" y="1450" class="slab-label">not on deck: keys · slot 2-2 (disconnected)   dial · slot 1-3-4 (disconnected)   knobs · slot 3-4 (disconnected)   rollers · slot 1-1-4 (disconnected)</text></svg>
+    <p class="hint">physical layout from the SALON-001 connector map: modules drawn at their mapped connector with rotation, live screen previews and connection status.</p>
+  </section>
+
+  <section class="controls-wrap">
+    <h2>controls</h2>
+    <svg id="controls" role="img" aria-label="control surface" viewBox="0 0 660 300"><g class="ctl" data-path="/controls/panel"><rect x="10" y="34" width="150" height="120" rx="8"></rect><text x="85" y="97" class="label" text-anchor="middle">panel</text></g><g class="ctl" data-path="/controls/keys/0"><rect x="166" y="34" width="56" height="40" rx="8"></rect><text x="194" y="57" class="label" text-anchor="middle">key 0</text></g><g class="ctl" data-path="/controls/dial"><circle cx="260" cy="66" r="30"></circle><text x="260" y="69" class="label" text-anchor="middle">dial</text></g><g class="ctl" data-path="/controls/knobs/0"><circle cx="326" cy="54" r="18"></circle><text x="326" y="57" class="label" text-anchor="middle">knob 0</text></g><g class="ctl" data-path="/controls/base"><rect x="360" y="34" width="56" height="40" rx="8"></rect><text x="388" y="57" class="label" text-anchor="middle">base led</text></g></svg>
+    <p class="hint">hover or click a control to see its bound actions.</p>
+  </section>
+
+  <aside id="inspector" class="inspector">
+    <h2>inspector</h2>
+    <div id="inspector-body"><p class="hint">nothing selected — hover or click a control or module</p></div>
+  </aside>
+</main>
+
+<script src="config.js"></script>
+<script src="app.js?v=23"></script>
+
+
+</body></html>
