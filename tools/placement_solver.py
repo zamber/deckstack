@@ -9,18 +9,24 @@ rotation is deduced, never read (docs/tickets/2026-11-28-placement-solver.md).
 Grid: flat base 6 cols x 4 rows, cell (0,0) top-left as seen by the user facing
 the deck; a vertical base transposes the logical grid to 4x6 (SALON-001
 finding 1, docs/discovery/salon-001/README.md). Modules may overhang the edge
-but keep >= 1 cell on the base (docs/tickets/2026-11-28-placement-matrix-salomon.md).
+but keep >= 1 cell on the base (docs/tickets/2026-11-28-placement-matrix-salon.md).
 
 Matrix schema (DS-122): {"<kind>@<slot>": {"col", "row", "rot", "confidence"}
-or {"col", "row", "rotations": [...], "confidence"}} in flat-grid coordinates.
-REFERENCE_MATRIX below is a small inline subset derived from
-docs/discovery/salon-001/connector-map-ref-labeled.csv and the README reference
-table; the full matrix is owned by DS-122.
+or {"col", "row", "rotations": [...], "confidence"}} in flat-grid coordinates,
+where (col, row) is the CONNECTOR CELL (the module's outward corner), not the
+footprint's top-left (docs/contracts/placement.md §4). REFERENCE_MATRIX below is
+a small inline subset in legacy top-left coordinates; the full DS-122 matrix
+(landed) is docs/discovery/salon-001/placement-matrix.json — pass it via the
+input's "matrix" key and call solve(..., connector_semantics=True) to read its
+(col, row) as the connector cell, as clients/preview-web/app.js does.
+
+Rotation convention: rot is CCW-positive on the flat grid (docs/contracts/
+placement.md §3); CW-positive render APIs (SVG/CSS rotate) apply -rot.
 
 Usage:
   echo '{"devices":[{"kind":"keys","slot":"2-3"}],"orientation":"horizontal"}' \
     | python3 tools/placement_solver.py
-  python3 tools/placement_solver.py input.json
+  python3 tools/placement_solver.py input.json   # input may carry a "matrix" object
 """
 
 from __future__ import annotations
@@ -29,7 +35,7 @@ import json
 import sys
 
 # Footprints at rot0 on the flat grid (w x h cells), owner-measured
-# (docs/tickets/2026-11-28-placement-matrix-salomon.md, DS-123 brief).
+# (docs/tickets/2026-11-28-placement-matrix-salon.md, DS-123 brief).
 FOOTPRINTS = {
     "keys": (4, 3),
     "knobs": (2, 2),
@@ -79,7 +85,7 @@ def grid_dims(orientation):
 
 
 def rotated_wh(kind, rot):
-    """Footprint (w, h) at rotation rot CW; 90/270 swap w/h."""
+    """Footprint (w, h) at rotation rot (CCW-positive); 90/270 swap w/h."""
     w, h = FOOTPRINTS[kind]
     return (h, w) if rot % 180 == 90 else (w, h)
 

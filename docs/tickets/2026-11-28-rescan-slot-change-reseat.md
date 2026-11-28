@@ -2,6 +2,10 @@
 
 Date: 2026-11-28. Type: daemon bug fix. Status: fixed in `crates/ds-daemon/src/device_task.rs`
 (regression test `deck_set_changed_sees_a_reseat_to_another_connector`).
+Note (DS-134): the live device loop that `daemon.rs` actually spawns is
+`crates/ds-daemon/src/device.rs`, not `device_task.rs`, so this fix alone did not
+reach the running daemon; the same deck-set comparison landed in `device.rs` as
+DS-134 (`docs/tickets/2026-11-28-reconnect-registration-bug.md`, merged d6b1821).
 
 ## Symptom (live deck, SALON-003)
 

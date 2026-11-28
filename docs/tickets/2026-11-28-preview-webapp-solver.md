@@ -1,6 +1,9 @@
 # Ticket DS-124 — preview webapp: solver-driven faithful deck map + live events
 
 Date: 2026-11-28. Type: client app change in `clients/preview-web/` (DS-121 scope).
+**Status: implemented** (2026-11-28, c876bc6; camera-corrected matrix 63d8361) and
+verified on the vdev and on the live deck — `docs/discovery/salon-001/verification-ds124.md`
+and `verification-live-ds125.md` (DS-125/SALON-003).
 
 ## Motivation
 
@@ -32,8 +35,9 @@ solver over the DS-122 matrix.
 - Against ds-vdev (all reference modules + moved modules via `ds-vdevctl move`):
   render matches the solver output exactly; reseat/rotation events update the map live
   (screenshot evidence).
-- Against the real deck (hid:) when its daemon has `--preview`: the drawn layout
-  matches the camera view (DS-125).
+- Against the real deck (hid:) with a `--preview` daemon: the drawn layout matches the
+  camera view (DS-125) — done 2026-11-28, see
+  `docs/discovery/salon-001/verification-live-ds125.md`.
 
 ## Links
 

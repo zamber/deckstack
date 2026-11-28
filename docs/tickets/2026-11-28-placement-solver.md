@@ -1,7 +1,11 @@
 # Ticket DS-123 — runtime placement solver (fit + rotation deduction)
 
-Date: 2026-11-28. Type: algorithm + tested prototype. Consumes DS-122's
-`placement-matrix.json`; will be integrated into the preview webapp in DS-124.
+Date: 2026-11-28. Type: algorithm + tested prototype. **Status: implemented**
+(2026-11-28, commit 25bf4d2): prototype `tools/placement_solver.py` +
+`tools/test_placement_solver.py`, design doc
+`docs/discovery/salon-001/placement-solver.md`; integrated into the preview webapp
+in DS-124 (`clients/preview-web/app.js` `solvePlacement`). Consumes DS-122's
+`placement-matrix.json`.
 
 ## Motivation
 

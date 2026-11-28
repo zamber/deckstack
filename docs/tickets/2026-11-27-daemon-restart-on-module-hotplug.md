@@ -1,7 +1,8 @@
 # Ticket DS-120 — daemon fully restarts on any module hot-unplug
 
-Date: 2026-11-27. Type: bug ticket. Filed from the DS-112 hardware mapping session
-(SALON-001 evidence bundle in /tmp/ds112-hw/).
+Date: 2026-11-27. Type: bug ticket. **Status: fixed** — merged on main via
+`vibe/integration-ds-112-115` (commit 0e18576, "hotplug survival"). Filed from the
+DS-112 hardware mapping session (SALON-001 evidence bundle in /tmp/ds112-hw/).
 
 ## Symptom
 

@@ -37,14 +37,14 @@ accessible connectors at rotations 0/90/180 deg CCW. Raw captures: /tmp/ds112-hw
 
 - `connector-map-labeled.csv` — raw sweep rows with physical labels
 - `deck-map.svg` — visual map of the base (flat orientation) with slots per rotation
-- `tools/map_connectors.py` (repo root tools/) — capture/watch/render tooling
+- `tools/map_connectors.py` — capture/watch/render tooling
 
 ## Keys-module sweep (2026-11-27, second pass, labeled live)
 
-Probe: 15xKey IPS (`2516:01fe`). 11 seatings logged; the "not possible" positions
+Probe: 15xKey IPS (`2516:01fe`). 11 seatings logged; the "not possible" seatings
 (top-middle vertical, everything at 180, parts of 270) produced no rows, as expected.
 
-| position | slot |
+| seating | slot |
 |---|---|
 | top-left, vertical, logo bottom (its shipped spot) | 2-2 |
 | top-right, vertical | 1-3-2 |
@@ -58,7 +58,7 @@ Probe: 15xKey IPS (`2516:01fe`). 11 seatings logged; the "not possible" position
 | rot270 (logo right), right edge | 1-4-1 |
 | rot270, left with roller space on left | 3-3 |
 
-Note the screen module uses different connector points than the knob: the same
+Note the keys module uses different connector points than the knob module: the same
 physical connector yields a different slot per module kind (e.g. bottom-left is
 1-2-2 for the knob at rot0 but 2-3 for the keys vertical). 2-3 is the reference
 unit's keys slot; 1-3-4 is the reference dial slot — the screen physically covers
@@ -66,11 +66,11 @@ the dial's connector. `connector-map-keys2-labeled.csv` has the raw rows.
 
 ## Faders-module sweep (2026-11-27)
 
-Probe: 5xFaders (`2516:0200`). 12 seatings logged (90cw round was entirely
-un-seatable). Alignment note: the first upright round described 5 positions but one
+Probe: 5xFaders (`2516:0200`). 12 seatings logged (the 90cw round was entirely
+not seatable). Alignment note: the first upright round described 5 seatings but one
 was a duplicate, so 4 upright + 2 rot180 + 6 rot270 = 12 logged.
 
-| position | slot |
+| seating | slot |
 |---|---|
 | upright, right edge | 1-2-2 |
 | upright, right with roller space | 4-1 |
@@ -100,11 +100,11 @@ re-anchor all tables to it.
 ## Roller-module sweep (2026-11-27)
 
 Probe: 2xRoller (`2516:0204`), 18 seatings logged. The 180 round seated nothing. The
-final 270 round described 9 positions but only 7 distinct paths logged (the repeated
+final 270 round described 9 seatings but only 7 distinct paths logged (the repeated
 "top-left" and one middle-left variant did not produce new rows) — alignment of the
 last rows is best-effort, see caveat above about session-relative rotations.
 
-| position | slot |
+| seating | slot |
 |---|---|
 | upright (corner TR), left | 1-2-1 |
 | upright, left + fader space left | 4-4 |
@@ -154,7 +154,7 @@ reconnecting module takes over its cell — are specified in `docs/contracts/pla
 README:
 
     $ python3 docs/discovery/salon-001/validate_matrix.py
-    placement-matrix.json: 57 entries; per kind {'dial': 1, 'faders': 12, 'keys': 11, 'knobs': 16, 'rollers': 17}; confidence {'derived': 52, 'verified': 5}
+    placement-matrix.json: 58 entries; per kind {'dial': 2, 'faders': 12, 'keys': 11, 'knobs': 16, 'rollers': 17}; confidence {'derived': 51, 'verified': 5, 'verified-camera': 2}
     grid 6x4; ref anchors from README: dial@1-1-3, faders@1-1-3, keys@1-3-4, knobs@1-2-3, rollers@1-3-4
     PASS: schema ok; every rotated footprint keeps >=1 cell on the 6x4 grid; ref entries match the README reference table; all CSV (kind, rel_path) pairs covered; no kind+slot disagreements
 
@@ -172,12 +172,11 @@ README:
   ref 1-3-4 = "bottom-right, keys vertical", so vertical/rot90cw/rot270 -> 0/90/270; faders
   ref 1-1-3 = "rot180, right", so upright/rot180/rot270 -> 180/0/90; rollers ref 1-3-4 =
   "upright, middle-right", so upright/rot90cw/rot270 -> 0/90/270; dial has only the ref row
-  1-1-3 -> 0. Positive rotation follows the CCW convention of the knob sweep (deck-map.svg
-  header "per module rotation (CCW)"); the per-session direction differences are absorbed by
-  the ref anchor — the connector cell below was chosen to satisfy the cross-position rule,
-  which pins the direction. (The DS-122 ticket words rotations as CW; under that reading the
-  90/270 values of entries whose session used the opposite direction swap — the connector
-  cells (col,row) are unaffected.)
+  1-1-3 -> 0. Positive rotation is CCW everywhere (the knob sweep's convention, deck-map.svg
+  header "per module rotation (CCW)", `docs/contracts/placement.md` §3; CW-positive render
+  APIs such as SVG/CSS `rotate` apply `-rot`); the per-session direction differences are
+  absorbed by the ref anchor — the connector cell below was chosen to satisfy the
+  cross-position rule, which pins the direction.
 - Cross-position rule: the corner indicator sits diagonally across from the connector, so
   the connector cell is the module corner nearest the deck center. From the reference table
   the indicator corner at rot 0 is TR for knobs/faders/rollers/dial and TL for keys, so the
@@ -187,7 +186,7 @@ README:
   literally "connector (flat base)"); rows whose labels describe the module (keys
   rot90/rot270 "left side"/"full right", faders upright "right edge" vs "full right" — the
   latter hangs over the edge at cell (6,0), like the documented over-edge connectors
-  1-1-1/1-2-4 — and the rollers rows) get the connector cell from that placement.
+  1-1-1/1-2-4 — and the rollers rows) get the connector cell from that seating.
 - Footprints at rot 0 (owner-measured): keys 4x3, knobs 2x2, dial 2x2, rollers 1x4, faders
   2x4. Modules may overhang the base edge but keep >= 1 cell on the grid; the validator
   checks this for every rot candidate of every entry.
@@ -197,7 +196,9 @@ README:
 - `verified` (5 entries): the reference-sweep slots — knobs@1-2-3 (0,0) rot 0, keys@1-3-4
   (5,3) rot 0, faders@1-1-3 (5,3) rot 0, rollers@1-3-4 (5,3) rot 0, dial@1-1-3 (5,3) rot 0 —
   each matches the README reference table's seating, slot and corner indicator.
-- `derived` (52 entries): every other sweep row.
+- `verified-camera` (2 entries): `rollers@1-1-4` (0,3) rotations [90,270] and `dial@1-3-4`
+  (5,3) rot 0, corrected from the DS-124/SALON-003 webcam evidence (next section).
+- `derived` (51 entries): every other sweep row.
 - `rollers@3-3` was logged twice (rot90cw "bottom-middle" and rot270 "middle-left + fader
   space"); the README warns the last rollers round is best-effort, so the entry keeps the
   rot90cw connector cell (4,3) and lists `"rotations": [90, 270]`.
@@ -241,4 +242,5 @@ bottom-right, faders unplugged) confirmed `keys@2-2` and corrected two entries, 
 - keys vertical rows use the deck-map connector cells (e.g. keys@2-2 at (0,0), footprint
   overhanging the top-left corner with 1 cell on grid); the alternative on-deck reading
   would put the connector at the inner corner (3,2). Both satisfy the cross-position rule;
-  the connector-cell reading matches the knob sweep's "connector (flat base)" table.
+  the connector-cell reading matches the knob sweep's "connector (flat base)" table, and
+  the camera confirmed keys@2-2 at (0,0) fully on-deck (corrections section above).

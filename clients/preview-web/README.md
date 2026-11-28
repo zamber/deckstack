@@ -1,8 +1,9 @@
 # clients/preview-web — static preview webapp (ticket DS-121)
 
 A single-page, stdlib-only, **no-build-step** webapp that visualizes the deck as
-the daemon sees it: the base connector grid with each module at its position
-(flat 6×4 vs vertical 4×6, DS-112), the control surface, and — on hover/click of a
+the daemon sees it: the base connector grid with each module placed from its `slot`
+via the DS-122 placement matrix + DS-123 solver (flat 6×4 vs vertical 4×6,
+`docs/contracts/placement.md`), the control surface, and — on hover/click of a
 control — the plugin actions bound to it (name, params schema, capabilities) from
 the action-metadata aggregate.
 
@@ -19,9 +20,12 @@ loopback `Host` check). The app never sends a mutating op.
 ```
 clients/preview-web/
   index.html   the page (loads config.js, app.js, style.css)
-  app.js       vanilla JS + SVG rendering, WS/HTTP client
+  app.js       vanilla JS + SVG rendering, WS/HTTP client (deck map + DS-123 solver)
   style.css    dark theme
   config.js    optional static config (window.PREVIEW_WEB_CONFIG)
+  placement-matrix.json   the DS-122 matrix served to the in-page solver (byte-identical
+               to docs/discovery/salon-001/placement-matrix.json)
+  tests/       e2e_vdev.py (DS-129) and ds131_perf.py (DS-131) playwright harnesses
   README.md    this file
 ```
 
@@ -55,11 +59,12 @@ browser blocks the HTTP `fetch` reads; the app then falls back to the
 `?token=` on the WS upgrade precisely because browsers cannot set handshake
 headers — ADR-019).
 
-## Defensive reads (DS-112 in flight)
+## Defensive reads (daemons older than DS-112)
 
-`/devices/<serial>.position` and `.orientation` are landing on a separate branch
-(DS-112). The app reads them **only if present**; otherwise modules are placed in
-serial order on the connector grid and the base orientation defaults to flat.
+`/devices/<serial>.position` and `.orientation` have been reported since DS-112
+(merged on main). The app still reads them **only if present**; against an older
+daemon (e.g. the 0.1.0 alpha) it falls back to serial-keyed placement on the
+connector grid and defaults the base orientation to flat.
 
 ## Test
 
@@ -69,4 +74,12 @@ needs):
 
 ```sh
 python3 tests/conformance/run.py -k preview_web
+```
+
+Playwright harnesses (need the vdev demo on /tmp/ds121-demo and this app served on
+:8080; see the headers of the scripts for env overrides):
+
+```sh
+python3 clients/preview-web/tests/e2e_vdev.py --vdev-only      # DS-129: full loop e2e
+python3 clients/preview-web/tests/ds131_perf.py --vdev-only    # DS-131: latency/flicker
 ```

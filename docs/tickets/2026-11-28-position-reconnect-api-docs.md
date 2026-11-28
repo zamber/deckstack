@@ -2,6 +2,9 @@
 
 Date: 2026-11-28. Type: documentation (docs/ only, plus contract text if the preview
 surface does not actually advertise what it serves).
+**Status: implemented** (2026-11-28, 0fa8d50): the consumer model is
+`docs/contracts/placement.md`; `preview.hello` advertises `/devices` +
+`/deck/device/*` (see `docs/contracts/preview.md` §4).
 
 ## Goal
 

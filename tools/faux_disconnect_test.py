@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """DS-134 scripted faux-disconnect / reconnect test.
 
+Ticket: docs/tickets/2026-11-28-reconnect-registration-bug.md.
 Replays the SALON-003 repro ("disconnect registers, reconnect does not") in a controlled
 way and captures evidence (daemon /devices, WS events, preview webapp DOM) into
 docs/discovery/salon-001/ with the `ds134-` prefix.
 
 Modes:
 
-  vdev      Boot a PRIVATE ds-vdev + the freshly built ds-daemon (target/debug) on a temp
+  vdev      Boot a private ds-vdev + the freshly built ds-daemon (target/debug) on a temp
             dir and drive the replug/move sequences through the real device task via
             `ds-vdevctl`. Asserts: after `replug` every module is connected again in
             /devices within <= 5 s with a `deck/device/<serial>/connected` WS event; after

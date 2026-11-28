@@ -1,11 +1,13 @@
 # SALON-002 — adapt salon-deck to the DS-112 orientation/position model
 
-Status: open. Depends on: DS-112 (merged), DS-120 (merged), DS-121 preview webapp.
+Status: in progress. Depends on: DS-112 (merged), DS-120 (merged), DS-121 preview
+webapp (merged). DS-128 (reattachment handling) is implemented on the salon-deck
+branch `salon-002-ds112-port`; the live on-deck check is pending under SALON-003.
 
 ## Why
 
 The salon-deck app predates the (slot, orientation) device identity and the
-/evices position/orientation state. With DS-112 landed, the app must:
+`/devices` position/orientation state. With DS-112 landed, the app must:
 
 1. key its per-module visuals by logical position (not raw USB serial), so a
    reseat/rotation remaps in place without a restart (DS-120 fixed the daemon side;

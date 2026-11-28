@@ -1,9 +1,12 @@
-# SALON-003 — SALON-003 verify preview deck map on hardware with camera (DS-124/DS-125)
+# SALON-003 — verify preview deck map on hardware with camera (DS-124/DS-125)
 
-Status: verified — DS-125 live check PASS (2026-11-28): the preview webapp render on the
-real `hid:` `--preview` daemon (port 43541) matches the live `/preview/api/state` and the
-fresh webcam frame cell-for-cell; live WS updates proven without reload. Evidence:
-`docs/discovery/salon-001/verification-live-ds125.md`.
+Status: partially verified — DS-125 live check PASS (2026-11-28): the preview webapp
+render on the real `hid:` `--preview` daemon (port 43541) matches the live
+`/preview/api/state` and the fresh webcam frame cell-for-cell; live WS updates proven
+without reload. Evidence: `docs/discovery/salon-001/verification-live-ds125.md`.
+Still open: live re-verification of the DS-134 ≤ 2 s re-registration once the fixed
+daemon build is deployed on the salon deck (needs the sysfs `authorized` toggle, i.e.
+root), and the DS-128 salon-deck live on-deck check.
 Date: 2026-11-28
 Session: salon-deck live session 2026-11-28 15:07–15:55 CET (DS-124 vdev+camera session
 13:54 CET the same day; DS-125 live `--preview` session 15:07–15:55 CET)
@@ -18,7 +21,7 @@ Same seating cross-checked in sysfs (devpaths 3-2.2.2, 3-2.1.4.3, 3-2.1.1.4, 3-2
 Hardware involved: MasterHub base + keys/knobs/rollers/dial modules (2516:01f6/01fe/
 0202/0204/0206), faders module unplugged lying at the right edge, AUKEY PC—W1 webcam
 (/dev/video1, 0c45:2690), preview webapp clients/preview-web on http://127.0.0.1:8080/.
-Links: DS-122,DS-123,DS-124,DS-125,SALON-001
+Links: DS-122, DS-123, DS-124, DS-125, DS-128, DS-134, SALON-001
 
 ## Goal
 
@@ -67,6 +70,8 @@ webapp updates live over /preview/ws (DS-125, camera-oracle per ADR-015).
   live deck: the preview webapp's deck map is verified against the real hardware.
 - DS-124 (vdev permutations + JS/python solver cross-check) stays as previously recorded;
   its two matrix defects are closed by the camera-verified matrix entries.
-- Open observations (reported, not fixed, docs-only scope): webapp knob/roller `fill`
-  uses the `led` object (renders as `[object Object]` for knob 0); webcam had to be
+- Open observations (reported, not fixed, docs-only scope): the webapp knob/roller
+  `fill` `[object Object]` quirk seen in the DS-125 session was fixed afterwards by
+  DS-126's `ledColor()` helper (commit 7bdd27c, re-checked in
+  `docs/discovery/salon-001/verification-ds129.md` §6.6); the webcam had to be
   reconnected mid-session (unplugged 14:00:28 CET per kernel log).

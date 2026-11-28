@@ -1,7 +1,7 @@
 # Ticket DS-121 — static preview webapp consuming the /preview API (deck map + plugin action mappings)
 
-Date: 2026-11-28. Type: feature ticket (client app + conformance smoke test; filed with
-the implementation on branch `vibe/impl-ds-121-preview-webapp`).
+Date: 2026-11-28. Type: feature ticket (client app + conformance smoke test; implemented
+on branch `vibe/impl-ds-121-preview-webapp`, merged on main as 501e078).
 Scope guard: **separate client app only.** Nothing in `crates/` serves HTML and no
 daemon code, schema, contract, or test expectation changes with this ticket — the
 no-UI scope of `docs/00-scope.md` delta 4 / ADR-014 stays unamended (same reasoning
@@ -45,9 +45,10 @@ changes (precedent: DS-063 `clients/ds-py`).
 3. **Deck map:** render the base connector grid — flat = 6×4, vertical = 4×6
    (`docs/discovery/40-hardware-and-protocol.md` §9, DS-112) — and place each module
    from `/devices/<serial>` at its connector `position` with its `slot` and
-   `orientation` shown. **Defensive reads:** DS-112 (`position`/`orientation`
-   fields) is landing on a separate branch, so read them only if present and fall
-   back to serial-keyed placement when absent.
+   `orientation` shown (placement deduced from the `slot` via the DS-122 matrix +
+   DS-123 solver, DS-124). **Defensive reads:** read `position`/`orientation` only if
+   present and fall back to serial-keyed placement when absent, for daemons older
+   than DS-112.
 4. **Controls + action mappings:** render the control surface from `/controls`
    (keys 0–14, dial, panel, knobs 0–2, faders 0–4, rollers 0–1, base). Hover/click a
    control to show its bound plugin actions: bindings from `/bindings` whose topic
@@ -77,7 +78,8 @@ changes (precedent: DS-063 `clients/ds-py`).
   static server and renders the deck map (base grid + modules + controls), and
   hovering a control lists its bound actions from the action-metadata document.
 - `sh tests/fixtures/validate.sh` prints ALL CHECKS PASSED; `cargo test --workspace`
-  green; `sh tools/check.sh` green; committed on `vibe/impl-ds-121-preview-webapp`.
+  green; `sh tools/check.sh` green; committed on main (merged from
+  `vibe/impl-ds-121-preview-webapp`).
 
 ## References
 

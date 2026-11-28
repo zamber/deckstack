@@ -1,6 +1,9 @@
 # Ticket DS-131 — preview webapp: input/rebind reactivity lag + frame flash on load
 
 Date: 2026-11-28. Type: client perf/bugfix in clients/preview-web/.
+**Status: implemented** (2026-11-28, a35c148): rAF-batched rendering + input-signature
+skips + decode-then-swap frame apply; p95 event→paint 13.7–16.2 ms (target < 50 ms),
+0 blank samples / 0 href clears — `docs/discovery/salon-001/verification-ds131-ds132.md` §2.
 
 ## Symptoms (owner, live deck)
 

@@ -1,6 +1,8 @@
 # Ticket DS-132 — preview webapp styling, round 2
 
 Date: 2026-11-28. Type: client styling in clients/preview-web/.
+**Status: implemented** (2026-11-28, a35c148) — evidence and side-by-side in
+`docs/discovery/salon-001/verification-ds131-ds132.md` §3 (`ds132-*` captures).
 
 Owner: round 1 (DS-127) is better but "still meh". Push closer to the hubdeck reference
 look (Przemotar/hubdeck docs/images/hubdeck-main.png; local: /var/home/catwars/repos/hubdeck-upstream,

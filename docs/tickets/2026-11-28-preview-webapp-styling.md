@@ -1,6 +1,9 @@
 # Ticket DS-127 — preview webapp styling after the upstream hubdeck look
 
 Date: 2026-11-28. Type: client styling in `clients/preview-web/`.
+**Status: implemented** (2026-11-28, aca5e45); round 2 landed as DS-132 (a35c148,
+`docs/discovery/salon-001/verification-ds131-ds132.md` §3, incl. the side-by-side vs
+`hubdeck-main.png`).
 
 ## Motivation
 

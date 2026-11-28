@@ -1,6 +1,11 @@
 # Ticket DS-113 — action metadata surface + read-only local /preview virtual deck
 
 Date: 2026-11-25. Type: feature ticket (docs-only at filing; implementation later).
+**Status: IMPLEMENTED** and merged on main (via `vibe/integration-ds-112-115`): the
+read-only localhost `/preview` debug surface is specified in
+`docs/contracts/preview.md` (ADR-019), schemas `schemas/preview.json` +
+`schemas/action-metadata.json`, and consumed by the static webapp `clients/preview-web/`
+(DS-121).
 Scope guard: documentation-only ticket — no daemon code, schemas, contracts, or tests
 change with this file.
 

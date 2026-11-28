@@ -1,6 +1,9 @@
 # Ticket DS-114 — accept app/focus/changed without a pid
 
 Date: 2026-11-25. Type: bug ticket (docs-only at filing).
+**Status: implemented** (merged on main via `vibe/integration-ds-112-115`); the
+contract wording is in `docs/contracts/actions.md` §2 and `docs/contracts/state.md` §7
+(`pid` absent or null accepted, non-integer rejected).
 Scope guard: documentation-only; no daemon code, schemas, contracts, or tests change with this file.
 
 ## Symptom

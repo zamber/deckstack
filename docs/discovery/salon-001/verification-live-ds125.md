@@ -149,10 +149,12 @@ performance.now()`, 100 ms recorder of distinct `#rev` texts; control
 
 Remaining observations (reported, not fixed — docs-only scope):
 
-- In `clients/preview-web/app.js` the knob/roller `fill` uses `kc.led || kc.color`,
+- In `clients/preview-web/app.js` the knob/roller `fill` used `kc.led || kc.color`,
   but the state shape is `knobs.N.led = {mode,color,brightness}` (an object), so knob 0's
-  SVG `fill` attribute serializes to `[object Object]` (knob 0 renders dark while knobs
-  1-2 fall back to `#4a5468`). Pre-existing render quirk; does not affect placement.
+  SVG `fill` attribute serialized to `[object Object]` (knob 0 rendered dark while knobs
+  1-2 fell back to `#4a5468`). Pre-existing render quirk observed in this session; fixed
+  afterwards by DS-126's `ledColor()` helper (commit 7bdd27c) and re-checked in
+  `verification-ds129.md` §6.6. Does not affect placement.
 - The keys-module frame stream loads over WS (the salon-deck panel image is visible in
   `verify-live-ds125-webapp-live-event.png`), so screen previews are live too.
 - The webcam had to be reconnected by the owner mid-session (unplugged 14:00:28 CET);

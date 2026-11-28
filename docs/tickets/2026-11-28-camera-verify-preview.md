@@ -1,6 +1,10 @@
 # Ticket DS-125 — camera-oracle verification of the preview deck map on hardware
 
 Date: 2026-11-28. Type: verification (ADR-015 camera pipeline; salon session).
+**Status: verified** (2026-11-28, SALON-003): vdev+webcam session
+`docs/discovery/salon-001/verification-ds124.md`, live `--preview` session
+`docs/discovery/salon-001/verification-live-ds125.md` — zero unexplained mismatches.
+SALON-003 itself is partially verified (live DS-134 re-registration check still open).
 
 ## Motivation
 

@@ -40,7 +40,7 @@ changed and the slot showed up (~2 s rescan tick) → read DOM → screenshot
 (two arms: default inline `REFERENCE_MATRIX`, and the full
 `clients/preview-web/placement-matrix.json` passed as `matrix`).
 
-Results table (DOM render; `(col,row,rrot)` = top-left cell + rotation; OFF[...] =
+Results table (DOM render; `(col,row,rot)` = top-left cell + rotation; OFF[...] =
 "not on deck" strip reason; `mm` = mismatches vs python-default solver):
 
 | config | move | rev | DOM placements | overlap | mm |
@@ -130,9 +130,10 @@ solver are fully explained by (a) matrix coordinate semantics (connector cell vs
 top-left), (b) the vertical transpose being applied before vs after the
 connector→top-left derivation, and (c) matrix coverage (`dial@1-3-4` missing from
 the webapp matrix; moved-slot entries missing from the python inline subset).
-Recommendation (reported, not applied): give the python solver the connector-cell
-semantics (or convert the matrix to top-left per rotation) so the two can be diffed
-mechanically, and add `dial@1-3-4` to `placement-matrix.json`.
+Recommendation (reported at the time, applied afterwards in 63d8361): give the python
+solver the connector-cell semantics (or convert the matrix to top-left per rotation) so
+the two can be diffed mechanically — done via `solve(..., connector_semantics=True)` —
+and add `dial@1-3-4` to `placement-matrix.json` (now present, `verified-camera`).
 
 ## 4. Task 3 — camera vs render on the physical deck
 
@@ -188,7 +189,13 @@ Verdict task 3: **render-vs-photo = partial match** — keys and knobs match exa
 from the render because of matrix defects (§5). The full side-by-side is
 `verify-ds124-sidebyside-real-deck.jpg`.
 
-## 5. placement-matrix entries that disagree with camera evidence (REPORT ONLY — matrix not edited)
+## 5. placement-matrix entries that disagree with camera evidence (reported at the time; corrections since applied)
+
+The matrix was not edited during this session; the two corrections below were applied
+right afterwards (commit 63d8361, "DS-122/123/124: camera-verified matrix corrections")
+and are marked `confidence: "verified-camera"` in the current
+`placement-matrix.json` — see the "Camera-verified corrections" section of
+`docs/discovery/salon-001/README.md`.
 
 | entry | matrix value | camera-observed |
 |---|---|---|
@@ -200,17 +207,19 @@ Note: `knobs@1-4-3` lists rot 90, but both solvers treat 2×2 modules as freely
 rotatable and the horizontal bias picks rot 0, which is what the camera shows
 (triangle 1-top) — so the render matches the photo despite the listed rot.
 
-## 6. Blockers for real-deck `/preview` verification
+## 6. Blockers for real-deck `/preview` verification (resolved the same day)
 
-- The installed daemon driving the real deck is the **0.1.0 alpha without
-  `--preview`** (`/home/catwars/Applications/deckstack-0.1.0/bin/ds-daemon run
+- At the time of this session the installed daemon driving the real deck was the
+  **0.1.0 alpha without `--preview`** (`/home/catwars/Applications/deckstack-0.1.0/bin/ds-daemon run
   --device hid: --data-dir /run/user/1000/deckstack`, pid 1928462); its
-  `/devices` is empty (`/run/user/1000/deckstack/state.json`), so the preview webapp
-  has no slot/position/orientation input on the real deck. DS-120 (any unplug
-  restarts the daemon) makes this worse. **Until a `--preview` daemon with DS-112
-  slot reporting runs on `hid:`, the webapp cannot be verified against the live
-  real-deck daemon**; this session worked around it by reading sysfs and replaying
-  the same slots on the vdev (§4).
+  `/devices` was empty (`/run/user/1000/deckstack/state.json`), so the preview webapp
+  had no slot/position/orientation input on the real deck. DS-120 (any unplug
+  restarts the daemon) made this worse. This was worked around here by reading sysfs
+  and replaying the same slots on the vdev (§4).
+- **Resolved**: later the same day (2026-11-28 15:07–15:55 CET) a `--preview` daemon
+  with DS-112 slot reporting ran on `hid:` (port 43541), and the webapp was verified
+  against the live real-deck daemon cell-for-cell, camera included — see
+  `verification-live-ds125.md` (DS-125) and `docs/tickets/salon/SALON-003-verify-preview-deck-map-on-hardware-with-camera.md`.
 - Base orientation on the real deck is not readable without touching hidraw
   (out of scope); the flat/horizontal assumption is inferred from the photo.
 - vdev has no per-module disconnect (only global `replug`), so "faders unplugged"

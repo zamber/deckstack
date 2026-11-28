@@ -1,6 +1,10 @@
 # Ticket DS-126 — preview webapp: frame-stream perf, no flicker, instant reconnect re-render, roller/dial graphics
 
 Date: 2026-11-28. Type: client fix in `clients/preview-web/` (DS-121/DS-124 scope).
+**Status: implemented** (2026-11-28, aca5e45); acceptance met on vdev and live per
+`docs/discovery/salon-001/verification-ds129.md` §3 and `verification-ds131-ds132.md` §2
+(frame stream 24.5 ms after page open, 0 blank samples, replug remount ws→DOM
+0.9–1.4 ms, reconnect within the ≤ 5 s budget).
 
 ## Reported issues (owner, 2026-11-28, live deck on port 43541)
 

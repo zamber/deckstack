@@ -1,6 +1,9 @@
 # Ticket DS-129 — e2e playwright test of the preview loop against the vdev with scripted attach/reattach
 
 Date: 2026-11-28. Type: test tooling + verification.
+**Status: implemented + verified** (2026-11-28, 63ee9f6 and 504168d):
+`clients/preview-web/tests/e2e_vdev.py`; evidence and numbers in
+`docs/discovery/salon-001/verification-ds129.md` (14/14 steps PASS, exit 0).
 
 ## Motivation
 

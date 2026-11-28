@@ -1,10 +1,12 @@
 # DS-123 placement solver — algorithm design (SALON-001)
 
-Date: 2026-11-28. Status: designed + stdlib-python prototype (`tools/placement_solver.py`,
-tests `tools/test_placement_solver.py`). Consumes the DS-122 matrix
+Date: 2026-11-28. Status: implemented — stdlib-python prototype
+(`tools/placement_solver.py`, tests `tools/test_placement_solver.py`) plus the
+in-page JS port in `clients/preview-web/app.js` (`solvePlacement`, landed with
+DS-124). Consumes the DS-122 matrix
 (`docs/discovery/salon-001/placement-matrix.json`, schema in
-`docs/tickets/2026-11-28-placement-matrix-salomon.md`); integration into the preview
-webapp is DS-124. Requirements ticket: `docs/tickets/2026-11-28-placement-solver.md`.
+`docs/tickets/2026-11-28-placement-matrix-salon.md`); requirements ticket:
+`docs/tickets/2026-11-28-placement-solver.md`.
 
 ## Problem
 
@@ -18,15 +20,16 @@ with a reason. Three layers exist — hardware (iffy), visual (what we draw), ac
 ## Grid model
 
 - Flat base: 6 cols x 4 rows, cell (0,0) top-left as seen by the user facing the deck
-  (`docs/tickets/2026-11-28-placement-matrix-salomon.md`, Rules).
+  (`docs/tickets/2026-11-28-placement-matrix-salon.md`, Rules).
 - Vertical base **transposes** the logical grid 6x4 → 4x6 with no USB hot-plug
   (SALON-001 finding 1, `docs/discovery/salon-001/README.md`). The solver maps every
   matrix candidate `(col,row)` to `(row,col)` on the 4x6 grid and keeps `rot`.
 - Footprints at rot0 (flat grid, w x h cells): keys 4x3, knobs 2x2, dial 2x2,
-  rollers 1x4, faders 2x4 (`docs/tickets/2026-11-28-placement-matrix-salomon.md`).
-  rot ∈ {0,90,180,270} CW; 90/270 swap w/h.
+  rollers 1x4, faders 2x4 (`docs/tickets/2026-11-28-placement-matrix-salon.md`).
+  rot ∈ {0,90,180,270} CCW-positive (the convention of `docs/contracts/placement.md`
+  §3); 90/270 swap w/h.
 - Modules may overhang the edge but keep **>= 1 cell on the base**
-  (`docs/tickets/2026-11-28-placement-matrix-salomon.md`, Rules — upstream
+  (`docs/tickets/2026-11-28-placement-matrix-salon.md`, Rules — upstream
   clampToGrid rule confirmed by the sweeps). A candidate whose cells are all off-base
   is invalid.
 - Not all modules fit at once — physically true (`docs/discovery/salon-001/README.md`);
@@ -46,9 +49,10 @@ table (reference seatings per kind: knobs 1-2-3 top-left, keys 1-3-4 bottom-righ
 faders 1-1-3, rollers 1-3-4 right edge, dial 1-1-3 bottom-right), plus the vdev rot0
 anchors from `crates/ds-vdev/src/hub.rs` `reference_slot` (knobs 1-2-3, keys 2-3,
 faders 1-1-3, rollers 3-3, dial 1-3-4) and a few extra sweep rows for overhang /
-ambiguity coverage. When DS-122 lands, the same solver loads the full
-`placement-matrix.json`; unknown `(kind, slot)` → `unplaced` with reason
-("no matrix entry"). The full 28-connector x 5-kind x 2-orientation permutation space
+ambiguity coverage. The full DS-122 `placement-matrix.json` loads unchanged (same
+schema, via the input's `matrix` key); unknown `(kind, slot)` → `unplaced` with reason
+("no matrix entry"). The full 28-slot vdev permutation space (the 27 port paths
+observed in the SALON-001 sweeps plus the base MCU slot) x 5 kinds x 2 orientations
 is exercised at the transport level by
 `crates/ds-vdev/tests/ds112_permutations.rs` (282 cases); the solver is slot-agnostic
 and only needs a matrix entry per seating.
@@ -62,20 +66,20 @@ and only needs a matrix entry per seating.
    shrinks the solution space most aggressively first
    (`docs/tickets/2026-11-28-placement-solver.md`, req 3).
 3. **Candidates per device**: the matrix entry for `<kind>@<slot>`, all listed
-   rotations expanded; vertical transposes positions. Square 2x2 modules (knobs,
+   rotations expanded; vertical transposes the connector cell. Square 2x2 modules (knobs,
    dial) may rotate in place, so **all 4 rotations** of the entry's 2x2 area are
    candidates (req 3).
 4. **Filter**: drop candidates with 0 cells on the base (overhang rule), then drop
    candidates overlapping already-placed cells. Overlap is never allowed.
 5. **Ambiguity resolution** (deterministic total order on the survivors):
    a. *base-orientation bias* — prefer `rot % 180 == 0` when horizontal,
-      `rot % 180 == 90` when vertical (rot is measured CW from the base's long
+      `rot % 180 == 90` when vertical (rot is measured CCW from the base's long
       axis; the vertical base is re-anchored by the transpose);
    b. *cross-position rule* — prefer the candidate whose **connector cell is
       nearest the deck center**; the connector cell is the module's corner nearest
       the deck center, because the corner indicator sits diagonally across from the
       connector (`docs/discovery/salon-001/README.md`, sweep notes;
-      `docs/tickets/2026-11-28-placement-matrix-salomon.md`, Goal);
+      `docs/tickets/2026-11-28-placement-matrix-salon.md`, Goal);
    c. tie-break `(col, row, rot)` — total order, so the output is a pure function of
       the input (req 5: no randomness).
 6. **No fit → `unplaced` with reason**: "no matrix entry for kind@slot",
@@ -118,13 +122,20 @@ input → same output (asserted by the tests).
 - (d) edge cases: overhang (>= 1 cell on base), duplicate slot (connector taken),
   unknown slot, every inline matrix entry placeable alone.
 
-Latest run: `--- 9840 checks, 0 failures ---` / `ALL PLACEMENT SOLVER TESTS PASSED`.
+Latest run: `--- 9854 checks, 0 failures ---` / `ALL PLACEMENT SOLVER TESTS PASSED`
+(includes the full-matrix connector-cell arm added with the DS-124 camera
+corrections).
 
 ## Known limitations
 
-- The inline matrix is a subset; until DS-122's `placement-matrix.json` lands,
-  `(kind, slot)` pairs outside it are `unplaced` ("no matrix entry"). The solver
-  loads the real matrix unchanged (same schema).
+- The inline matrix is a subset; the full DS-122 `placement-matrix.json` (58 entries,
+  landed) is loaded unchanged via the input's `matrix` key — with
+  `connector_semantics=True` in `solve()` for the DS-122 connector-cell semantics, as
+  `docs/discovery/salon-001/verification-ds129.md` does. With the default
+  top-left semantics the full matrix is misread (the matrix `(col,row)` is the
+  connector cell, not the footprint's top-left — see verification-ds124.md §3), so
+  `(kind, slot)` pairs outside the inline subset are `unplaced` ("no matrix entry")
+  unless the full matrix is passed with the right semantics.
 - Vertical mode transposes `(col,row) → (row,col)` and keeps `rot` (SALON-001
   finding 1 says "transposes"); the rotation re-anchor under a physical tilt is
   session-relative (`docs/discovery/salon-001/README.md`, caveat) and unverified on

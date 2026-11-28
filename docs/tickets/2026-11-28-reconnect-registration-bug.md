@@ -36,7 +36,7 @@ DS-112, DS-120, DS-130, SALON-002, SALON-003.
 
 ## Resolution (DS-134, 2026-11-28)
 
-Status: fixed. Two root causes, both in the LIVE device loop
+Status: fixed, merged on main (d6b1821). Two root causes, both in the LIVE device loop
 (`crates/ds-daemon/src/device.rs` — `daemon.rs` runs `device::spawn`, **not**
 `device_task::spawn`; that is why the DS-130 fix in `device_task.rs` never reached the
 running daemon).

@@ -1,6 +1,9 @@
 # Ticket DS-135 — GitHub pipelines fail to build; diagnose and fix
 
 Date: 2026-11-28. Type: CI fix.
+**Status: implemented on main** (2026-11-28, 7495020 — CI gates fixed: rustfmt drift,
+clippy `manual_div_ceil`, DS-112 vdev test, stale `preview_web` assertion; follow-ups
+58dc2b6 safety_040 and e57a625 rustfmt on the DS-133 hello-advertises test).
 
 `main` pushes (e.g. 122abf7) trigger GH gates that fail at build. Use `gh run list`,
 `gh run view <id> --log-failed` (or the API) on zamber/deckstack to find the failing

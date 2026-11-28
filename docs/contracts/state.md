@@ -66,7 +66,7 @@ the connector index derived from that port path within the connector grid, and
 (`horizontal` = flat `0x01`, `vertical` = upright `0x00`). Every physical connector
 exposes a different slot per module rotation, so a reseated or rotated module remaps to
 the same logical position instead of appearing as a new device. Control paths hang off
-the *kind slot* (`keys`, `dial`, `knobs.0`), not the serial, so any module in any of the
+the *kind* (`keys`, `dial`, `knobs.0`), not the serial, so any module in any of the
 26 connectors stays logically addressed (`/controls/knobs/<i>` etc.); when a module with
 a known `(slot, orientation)` key hot-plugs, the daemon re-handshakes (≥ 600 ms settle,
 double command) and re-pushes the cached frames/LEDs keyed by position, idempotently.

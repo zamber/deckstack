@@ -1,6 +1,9 @@
 # Ticket DS-122 — placement matrix re-derived from the recorded SALON-001 sweeps
 
 Date: 2026-11-28. Type: research artifact (docs only; no daemon/client code).
+**Status: implemented** (2026-11-28, commit d547e67; camera-verified corrections
+63d8361): `docs/discovery/salon-001/placement-matrix.json` (58 entries), checked by
+`docs/discovery/salon-001/validate_matrix.py`.
 
 ## Motivation
 
@@ -15,8 +18,9 @@ have our own recorded evidence: the SALON-001 sweeps in
 
 Produce `docs/discovery/salon-001/placement-matrix.json`: for every observed
 `(module_kind, slot)` seating, the grid placement on the base's **flat 6x4 cell grid**
-(col, row, rotation in degrees CW, footprint in cells), with the connector position
-labeled as in the sweeps. Resolve the rotation-anchor caveat from the README
+(col, row, rotation in degrees CCW — the convention of `docs/contracts/placement.md`
+§3 —, footprint in cells), with the seating labeled as in the sweeps. Resolve the
+rotation-anchor caveat from the README
 ("rotation labels are session-relative"): re-anchor every sweep to the reference sweep
 (`connector-map-ref-labeled.csv`, corner indicator in the fixed standard position) using
 the cross-position rule — the module's corner indicator sits diagonally across from its
@@ -37,7 +41,7 @@ Rules:
 
 ## Acceptance
 
-- `placement-matrix.json` covers all 4 sweep CSVs' distinct (kind, slot) pairs; a
+- `placement-matrix.json` covers all 5 sweep CSVs' distinct (kind, slot) pairs; a
   validation script (stdlib python) checks: every entry's footprint fits the 6x4 grid
   modulo overhang, no two entries for the same kind+slot disagree on position, ref
   entries match the README reference table.
