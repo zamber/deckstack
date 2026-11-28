@@ -475,18 +475,32 @@ mod tests {
         for serial in ["3-2.2.2:1.0", "/dev/bus/usb/003/016", "a/b*c.d:e"] {
             let ev = device_event(serial, "connected", json!({}));
             let topic = ev.subject();
-            topics::validate_topic(topic).unwrap_or_else(|e| panic!("{serial:?} -> {topic:?}: {e}"));
-            assert_eq!(topic, format!("deck/device/{}/connected", topics::topic_safe_serial(serial)));
+            topics::validate_topic(topic)
+                .unwrap_or_else(|e| panic!("{serial:?} -> {topic:?}: {e}"));
+            assert_eq!(
+                topic,
+                format!(
+                    "deck/device/{}/connected",
+                    topics::topic_safe_serial(serial)
+                )
+            );
             assert!(topic.starts_with("deck/device/"));
             assert!(topic.ends_with("/connected"));
             // exactly 4 segments: deck / device / serial / event
             assert_eq!(topics::segments(topic).len(), 4, "{topic:?}");
         }
         // real serials pass through unchanged
-        assert_eq!(topics::topic_safe_serial("MHKB03AA221252301767"), "MHKB03AA221252301767");
+        assert_eq!(
+            topics::topic_safe_serial("MHKB03AA221252301767"),
+            "MHKB03AA221252301767"
+        );
         assert_eq!(topics::topic_safe_serial("virtual-01fe"), "virtual-01fe");
         assert_eq!(topics::topic_safe_serial("3-2.2.2:1.0"), "3-2_2_2_1_0");
         // the sanitized serial is also a legal /devices/<serial> state path segment
-        assert!(Path::parse(&format!("/devices/{}", topics::topic_safe_serial("3-2.2.2:1.0"))).is_ok());
+        assert!(Path::parse(&format!(
+            "/devices/{}",
+            topics::topic_safe_serial("3-2.2.2:1.0")
+        ))
+        .is_ok());
     }
 }

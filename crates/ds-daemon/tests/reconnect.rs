@@ -153,7 +153,8 @@ impl ControlConn {
 
     fn hello_auth(&mut self, token: &str) {
         let id = self.id();
-        let r = self.round(json!({"id": id, "op": "hello", "protocol": 1, "client": "ds-134-itest/1"}));
+        let r =
+            self.round(json!({"id": id, "op": "hello", "protocol": 1, "client": "ds-134-itest/1"}));
         assert_eq!(r["ok"], json!(true), "welcome: {r}");
         let id = self.id();
         let r = self.round(json!({"id": id, "op": "auth", "token": token, "scope": "admin"}));
@@ -164,10 +165,7 @@ impl ControlConn {
         let id = self.id();
         let r = self.round(json!({"id": id, "op": "get", "path": path}));
         assert_eq!(r["ok"], json!(true), "get {path}: {r}");
-        (
-            r["result"]["value"].clone(),
-            r["rev"].as_u64().unwrap_or(0),
-        )
+        (r["result"]["value"].clone(), r["rev"].as_u64().unwrap_or(0))
     }
 
     fn set(&mut self, path: &str, value: Value) {
@@ -312,7 +310,8 @@ fn vdev_replug_reconnects_republishes_connected_and_repushes_the_frame() {
     for serial in all_serials() {
         let e = &devs[&serial];
         assert_eq!(
-            e["connection"], json!("connected"),
+            e["connection"],
+            json!("connected"),
             "{serial} must be connected after boot: {e}"
         );
         assert!(e["slot"].is_string(), "{serial} carries its slot: {e}");
@@ -358,9 +357,7 @@ fn vdev_replug_reconnects_republishes_connected_and_repushes_the_frame() {
         }
         let all_connected = devs
             .as_object()
-            .map(|m| {
-                m.len() == 6 && m.values().all(|e| e["connection"] == json!("connected"))
-            })
+            .map(|m| m.len() == 6 && m.values().all(|e| e["connection"] == json!("connected")))
             .unwrap_or(false);
         if all_connected && connected_after >= 6 {
             ok = true;
@@ -429,7 +426,11 @@ fn vdev_move_relinks_the_slot_and_publishes_moved_without_disconnecting() {
         d.as_object().map(|m| m.len() == 6).unwrap_or(false)
     });
     let keys = vserial(0x01fe);
-    assert_eq!(devs[&keys]["slot"], json!("2-3"), "keys reference slot: {devs}");
+    assert_eq!(
+        devs[&keys]["slot"],
+        json!("2-3"),
+        "keys reference slot: {devs}"
+    );
     assert_eq!(devs[&keys]["connection"], json!("connected"));
     conn.take_events(Duration::from_millis(300));
 

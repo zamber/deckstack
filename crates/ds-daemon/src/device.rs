@@ -1011,12 +1011,20 @@ fn service_connected(transport: &Arc<dyn Transport>, ids: &[ModuleId], st: &mut 
                                 .iter()
                                 .filter(|p| !recorded.contains(p))
                                 .map(|(s, sl)| {
-                                    format!("+{}:{}", s, sl.as_ref().map(|x| x.as_str()).unwrap_or("?"))
+                                    format!(
+                                        "+{}:{}",
+                                        s,
+                                        sl.as_ref().map(|x| x.as_str()).unwrap_or("?")
+                                    )
                                 })
                                 .collect();
                             diff.extend(recorded.iter().filter(|p| !now_set.contains(p)).map(
                                 |(s, sl)| {
-                                    format!("-{}:{}", s, sl.as_ref().map(|x| x.as_str()).unwrap_or("?"))
+                                    format!(
+                                        "-{}:{}",
+                                        s,
+                                        sl.as_ref().map(|x| x.as_str()).unwrap_or("?")
+                                    )
                                 },
                             ));
                             diff.sort();
@@ -1505,7 +1513,11 @@ mod tests {
         }
     }
 
-    fn hid_info(kind: ModuleKind, serial: &str, slot: Option<&str>) -> ds_device::hid::HidModuleInfo {
+    fn hid_info(
+        kind: ModuleKind,
+        serial: &str,
+        slot: Option<&str>,
+    ) -> ds_device::hid::HidModuleInfo {
         ds_device::hid::HidModuleInfo {
             info: module_info(kind),
             path: std::ffi::CString::new("3-2.1.4.3:1.0").unwrap(),
@@ -1532,7 +1544,10 @@ mod tests {
         assert_eq!(hid_deck_set(&[knobs.clone(), base.clone()]), recorded);
         // hot-plug / re-attach: a rollers module appears -> change
         let rollers = hid_info(ModuleKind::Rollers, "MHRR", Some("3-2"));
-        assert_ne!(hid_deck_set(&[base.clone(), knobs.clone(), rollers]), recorded);
+        assert_ne!(
+            hid_deck_set(&[base.clone(), knobs.clone(), rollers]),
+            recorded
+        );
         // reseat to another connector: same serial, new slot -> change
         let reseated = hid_info(ModuleKind::Knobs, "MHKN", Some("3-4"));
         assert_ne!(hid_deck_set(&[base.clone(), reseated]), recorded);
