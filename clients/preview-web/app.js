@@ -607,7 +607,7 @@
   // re-render the existing <image> elements are re-attached (see renderDeck) and
   // re-armed from frameCache in the same synchronous pass, before any paint.
   var FRAME_KINDS = ["keys", "dial"];
-  var FRAME_POLL_MS = 140; // DS-126: <= 150 ms
+  var FRAME_POLL_MS = 50;  // DS-126: <= 150 ms; DS-141: 140 ms capped the preview at 7.2 FPS (< 15), 50 ms gives 20 FPS and is cheap now that the daemon caches the fallback encode (preview.rs frame_cache)
   var frameCache = {};   // kind -> {sha, href} — last decoded frame
   var frameTargets = {}; // kind -> {imgs: [imageEl...], sha} — rebuilt by every renderDeck()
   var frameTimer = null;

@@ -170,6 +170,19 @@ fn ws_accept(key: &str) -> String {
 
 // ---- the server -----------------------------------------------------------------
 
+/// One cached fallback frame (DS-141): the image identity it was encoded from, its
+/// sha256 and the device-JPEG bytes. The `frame` op is a poll, and re-reading +
+/// re-decoding + re-encoding the same image file on every poll costs tens of ms per
+/// op (measured ~37 ms for an 18 KB panel PNG), so the encoded frame is cached and
+/// only recomputed when the identity changes — for a file visual that is the path
+/// plus the file's mtime and length (a rewritten file with the same state path, e.g.
+/// a live-rendered panel, still re-encodes).
+struct CachedFrame {
+    identity: String,
+    sha: String,
+    jpeg: Vec<u8>,
+}
+
 /// The running `/preview` server: one accept thread + one thread per connection.
 pub struct PreviewServer {
     port: u16,
@@ -180,6 +193,8 @@ pub struct PreviewServer {
     bus: Bus,
     frames: Option<Arc<FrameService>>,
     data_dir: PathBuf,
+    /// DS-141: per-target cache of the state-fallback frame (see [`CachedFrame`]).
+    frame_cache: Mutex<std::collections::HashMap<FrameTarget, CachedFrame>>,
 }
 
 fn b64(data: &[u8]) -> String {
@@ -230,6 +245,7 @@ impl PreviewServer {
             bus,
             frames,
             data_dir: data_dir.to_path_buf(),
+            frame_cache: Mutex::new(std::collections::HashMap::new()),
         });
         let srv = Arc::clone(&server);
         std::thread::Builder::new()
@@ -238,36 +254,68 @@ impl PreviewServer {
         Ok(server)
     }
 
-    /// Fallback for the frame stream: re-encode the current control image from state
-    /// (read-only) when no frame has been sent yet on the frame plane.
+    /// Fallback for the frame stream: encode the current control image from state
+    /// (read-only) when no frame has been sent yet on the frame plane. The encoded
+    /// frame is cached per target (DS-141) and only recomputed when the image identity
+    /// changes, so a fast-polling client does not re-encode the same file per op.
     fn frame_from_state(&self, target: crate::frames::FrameTarget) -> Option<(String, Vec<u8>)> {
-        let path = match target {
+        let state_path = match target {
             crate::frames::FrameTarget::Panel => "/controls/panel/image",
             crate::frames::FrameTarget::Dial => "/controls/dial/image",
             crate::frames::FrameTarget::Key(n) => {
-                return self
+                // per-key tiles have their own image path; anything but a file visual
+                // has no fallback frame
+                let v = self
                     .state
                     .get(&format!("/controls/keys/{n}/image"), None)
-                    .ok()
-                    .and_then(|r| {
-                        let v = r.value;
-                        if v.get("kind").and_then(|k| k.as_str()) == Some("file") {
-                            v.get("path")
-                                .and_then(|p| p.as_str())
-                                .map(|p| p.to_string())
-                        } else {
-                            None
-                        }
-                    })
-                    .and_then(|p| self.encode_image_file(target, &p));
+                    .ok()?
+                    .value;
+                if v.get("kind").and_then(|k| k.as_str()) != Some("file") {
+                    return None;
+                }
+                return self.frame_from_file(target, v.get("path").and_then(|p| p.as_str())?);
             }
         };
-        let v = self.state.get(path, None).ok()?.value;
+        let v = self.state.get(state_path, None).ok()?.value;
         if v.get("kind").and_then(|k| k.as_str()) != Some("file") {
             return None;
         }
         let p = v.get("path")?.as_str()?;
-        self.encode_image_file(target, p)
+        self.frame_from_file(target, p)
+    }
+
+    /// Encode one file visual for `target`, through the per-target cache: the identity
+    /// is `path` + the file's mtime + length, so an unchanged file is served from the
+    /// cache (one `stat`, no read/decode/encode) while a rewritten file re-encodes.
+    fn frame_from_file(
+        &self,
+        target: crate::frames::FrameTarget,
+        path: &str,
+    ) -> Option<(String, Vec<u8>)> {
+        let md = std::fs::metadata(path).ok();
+        let identity = format!(
+            "file:{path}|mtime={:?}|len={}",
+            md.as_ref().and_then(|m| m.modified().ok()),
+            md.as_ref().map(|m| m.len()).unwrap_or(0)
+        );
+        {
+            let cache = self.frame_cache.lock().unwrap();
+            if let Some(c) = cache.get(&target) {
+                if c.identity == identity {
+                    return Some((c.sha.clone(), c.jpeg.clone()));
+                }
+            }
+        }
+        let (sha, jpeg) = self.encode_image_file(target, path)?;
+        self.frame_cache.lock().unwrap().insert(
+            target,
+            CachedFrame {
+                identity,
+                sha: sha.clone(),
+                jpeg: jpeg.clone(),
+            },
+        );
+        Some((sha, jpeg))
     }
 
     fn encode_image_file(
@@ -1185,6 +1233,9 @@ mod tests {
     /// Minimal WS client for tests: handshake + one masked text frame send + frame recv.
     struct WsClient {
         s: TcpStream,
+        /// bytes read past the HTTP handshake header (the first WS frame can arrive
+        /// in the same TCP segment as the 101 response)
+        pending: Vec<u8>,
     }
 
     impl WsClient {
@@ -1201,14 +1252,32 @@ mod tests {
             loop {
                 let n = s.read(&mut b).unwrap();
                 buf.extend_from_slice(&b[..n]);
-                if buf.windows(4).any(|w| w == b"\r\n\r\n") {
-                    break;
+                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&buf[..pos]).to_string();
+                    assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+                    assert!(head.contains("s3pPLMBiTxaQ9kYGzzhZRbK+xOo="));
+                    return WsClient {
+                        s,
+                        pending: buf[pos + 4..].to_vec(),
+                    };
                 }
             }
-            let head = String::from_utf8_lossy(&buf).to_string();
-            assert!(head.starts_with("HTTP/1.1 101"), "{head}");
-            assert!(head.contains("s3pPLMBiTxaQ9kYGzzhZRbK+xOo="));
-            WsClient { s }
+        }
+
+        fn read_exact_ws(&mut self, n: usize) -> Vec<u8> {
+            let mut out = Vec::with_capacity(n);
+            while out.len() < n {
+                if self.pending.is_empty() {
+                    let mut b = [0u8; 4096];
+                    let k = self.s.read(&mut b).unwrap();
+                    assert!(k > 0, "ws closed");
+                    self.pending.extend_from_slice(&b[..k]);
+                }
+                let take = (n - out.len()).min(self.pending.len());
+                out.extend_from_slice(&self.pending[..take]);
+                self.pending.drain(..take);
+            }
+            out
         }
 
         fn send_text(&mut self, v: &Value) {
@@ -1227,20 +1296,131 @@ mod tests {
         }
 
         fn recv(&mut self) -> Value {
-            let mut head = [0u8; 2];
-            self.s.read_exact(&mut head).unwrap();
+            let head = self.read_exact_ws(2);
             let opcode = head[0] & 0x0F;
             assert_eq!(opcode, 0x1, "expected a text frame");
             let mut len = (head[1] & 0x7F) as usize;
             if len == 126 {
-                let mut b = [0u8; 2];
-                self.s.read_exact(&mut b).unwrap();
-                len = u16::from_be_bytes(b) as usize;
+                let b = self.read_exact_ws(2);
+                len = u16::from_be_bytes([b[0], b[1]]) as usize;
+            } else if len == 127 {
+                let b = self.read_exact_ws(8);
+                len = u64::from_be_bytes(b.try_into().unwrap()) as usize;
             }
-            let mut payload = vec![0u8; len];
-            self.s.read_exact(&mut payload).unwrap();
+            let payload = self.read_exact_ws(len);
             serde_json::from_slice(&payload).unwrap()
         }
+    }
+
+    /// DS-141: the `frame` op is polled, so the state-fallback encode is cached per
+    /// target — an unchanged image file is served from the cache (no read/decode/
+    /// encode), a rewritten file (same state path, new mtime) re-encodes to a new sha.
+    #[test]
+    fn frame_op_caches_state_fallback_and_reencodes_on_file_change() {
+        // like boot(), but with a real frame service attached (the frame op's
+        // state-fallback is only reached when the frame plane exists)
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("data");
+        lifecycle::prepare_data_dir(&dir).unwrap();
+        lifecycle::ensure_token(&dir).unwrap();
+        let bus = Bus::new();
+        let (state, st) = crate::state::StateTask::spawn(Store::fresh(), None, bus.clone());
+        let fshutdown = Shutdown::manual();
+        let frames = FrameService::spawn(
+            Arc::new(Store::fresh()),
+            None,
+            bus.clone(),
+            fshutdown.clone(),
+        );
+        let srv = PreviewServer::start(
+            state.clone(),
+            bus.clone(),
+            Some(Arc::new(frames)),
+            &dir,
+            Shutdown::manual(),
+            true,
+        )
+        .unwrap();
+        let port = srv.port();
+        let token = token_of(&tmp);
+
+        // a real PNG wire image under /tmp (an implicit /policy/fs/roots root)
+        let png = |seed: u8| -> Vec<u8> {
+            let (w, h) = (24u32, 16u32);
+            let rgb: Vec<u8> = (0..(w * h * 3))
+                .map(|i| (i as u8).wrapping_add(seed))
+                .collect();
+            let mut out = Vec::new();
+            {
+                let mut enc = png::Encoder::new(&mut out, w, h);
+                enc.set_color(png::ColorType::Rgb);
+                enc.set_depth(png::BitDepth::Eight);
+                let mut writer = enc.write_header().unwrap();
+                writer.write_image_data(&rgb).unwrap();
+            }
+            out
+        };
+        let file = tmp.path().join("panel.png");
+        std::fs::write(&file, png(0)).unwrap();
+        let path = file.display().to_string();
+        state
+            .set(ds_state::Transaction::new(vec![ds_state::Op::set(
+                "/controls/panel/image",
+                json!({"kind": "file", "path": path}),
+            )]))
+            .unwrap();
+
+        let mut ws = WsClient::connect(port, &token, "127.0.0.1");
+        assert_eq!(ws.recv()["op"], json!("preview.hello"));
+        assert_eq!(ws.recv()["op"], json!("preview.snapshot"));
+
+        let frame_op = |ws: &mut WsClient, id: u64| {
+            ws.send_text(&json!({"id": id, "op": "frame", "target": "keys"}));
+            let m = ws.recv();
+            assert_eq!(m["op"], json!("preview.frame"), "{m}");
+            m
+        };
+        let a1 = frame_op(&mut ws, 1);
+        let sha_a = a1["sha256"].as_str().unwrap().to_string();
+        assert!(!sha_a.is_empty());
+        assert!(a1["data"].as_str().unwrap().len() > 100);
+        // second poll of the unchanged image: identical sha + payload (cache hit)
+        let a2 = frame_op(&mut ws, 2);
+        assert_eq!(a2["sha256"], json!(sha_a));
+        assert_eq!(a2["data"], a1["data"]);
+        // make the file unreadable: the stat still succeeds (same mtime+len), so the
+        // cache identity matches and the frame is served WITHOUT re-reading the file
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let a3 = frame_op(&mut ws, 3);
+        assert_eq!(
+            a3["sha256"],
+            json!(sha_a),
+            "cached frame served without a re-read"
+        );
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        // rewrite the file with different pixels and a newer mtime: new sha (re-encode)
+        std::fs::write(&file, png(77)).unwrap();
+        let f = std::fs::File::options().write(true).open(&file).unwrap();
+        f.set_modified(std::time::SystemTime::now() + Duration::from_secs(5))
+            .unwrap();
+        drop(f);
+        let b = frame_op(&mut ws, 4);
+        let sha_b = b["sha256"].as_str().unwrap().to_string();
+        assert_ne!(sha_b, sha_a, "a rewritten file re-encodes to a new sha");
+        // and the new frame is now the cached one
+        let b2 = frame_op(&mut ws, 5);
+        assert_eq!(b2["sha256"], json!(sha_b));
+        // a target with no image in state still answers sha=null
+        ws.send_text(&json!({"id": 6, "op": "frame", "target": "dial"}));
+        let d = ws.recv();
+        assert_eq!(d["op"], json!("preview.frame"));
+        assert_eq!(d["sha256"], json!(null));
+
+        fshutdown.trigger();
+        state.stop();
+        st.join().unwrap();
+        srv.cleanup();
     }
 
     #[test]
