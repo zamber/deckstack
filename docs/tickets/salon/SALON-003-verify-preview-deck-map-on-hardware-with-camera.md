@@ -4,9 +4,20 @@ Status: partially verified — DS-125 live check PASS (2026-11-28): the preview 
 render on the real `hid:` `--preview` daemon (port 43541) matches the live
 `/preview/api/state` and the fresh webcam frame cell-for-cell; live WS updates proven
 without reload. Evidence: `docs/discovery/salon-001/verification-live-ds125.md`.
+**DS-140 addendum (2026-11-28 23:00–23:36 CET): the DS-128 salon-deck live on-deck check
+ran under DS-140** — salon-deck now runs the `salon-002-ds112-port` branch live (pinned
+worktree, service MainPID 2188441, no app restart): 4221 real `deck/device/*` events
+from this daemon applied as one-pass `device pass rev N` bursts, `/state.json` on
+127.0.0.1:8766 `placement.rev` bumping p50 176 ms / max 405 ms after each event (≤ 2 s),
+placement seeded vertical 4×6 (incl. the owner's reseat dial 1-2-3 / knobs 4-4), preview
+webapp live over WS; transpose + reseat remap + rev bump additionally proven on the
+same code via ds-vdevctl against the vdev daemon. Evidence:
+`salon-deck/docs/evidence/ds-140/` (in the salon-deck repo).
 Still open: live re-verification of the DS-134 ≤ 2 s re-registration once the fixed
 daemon build is deployed on the salon deck (needs the sysfs `authorized` toggle, i.e.
-root), and the DS-128 salon-deck live on-deck check.
+root), and the camera-oracle re-run of a physical tilt/reseat during a live watch
+(no connect/moved events arrived in the DS-140 35-min window — keys/rollers stayed
+disconnected; DS-139 recorded 0 connect episodes in its 607 s window either).
 Date: 2026-11-28
 Session: salon-deck live session 2026-11-28 15:07–15:55 CET (DS-124 vdev+camera session
 13:54 CET the same day; DS-125 live `--preview` session 15:07–15:55 CET)
