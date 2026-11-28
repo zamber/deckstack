@@ -314,11 +314,12 @@ class PreviewWebConformance(unittest.TestCase):
             status, _, body = srv.get(f)
             self.assertEqual(status, 200, "%s -> %s" % (f, status))
             self.assertTrue(len(body) > 100, "%s served empty" % f)
-        # app.js must reference the endpoints it consumes
+        # app.js must reference what it consumes: the WS-only transport — the daemon's
+        # /preview/ws sends hello + snapshot (state and action-metadata, see test_040) —
+        # plus the same-origin placement matrix (DS-122).
         _, _, appjs = srv.get("/app.js")
-        self.assertIn("/preview/api/state", appjs)
-        self.assertIn("/preview/api/action-metadata", appjs)
         self.assertIn("/preview/ws", appjs)
+        self.assertIn("placement-matrix.json", appjs)
 
     # -- 020 /preview/api/state shape --------------------------------------------
 

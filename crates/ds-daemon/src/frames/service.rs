@@ -346,7 +346,12 @@ impl FrameService {
         // DS-121 preview frame stream: remember the newest accepted frame per target.
         if frame.pre_encoded {
             slot.stats.last_payload = Some(frame.payload.clone());
-            slot.stats.last_sha256 = Some(ds_device::chunks::sha256_of(&frame.payload).iter().map(|b| format!("{b:02x}")).collect());
+            slot.stats.last_sha256 = Some(
+                ds_device::chunks::sha256_of(&frame.payload)
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect(),
+            );
         }
         if let Some(old) = slot.waiting.replace(frame) {
             // Latest-frame-wins: the new frame replaces only the waiting one (counted).

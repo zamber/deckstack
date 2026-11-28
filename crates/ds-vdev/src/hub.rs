@@ -1206,10 +1206,12 @@ mod tests {
             .find_map(|l| l.split_whitespace().find(|w| w.contains('-')))
             .unwrap()
             .to_string();
-        let other = if first_slot == "1-4-3" { "keys" } else { "knobs" };
-        assert!(hub
-            .control(&format!("move {other} {first_slot}"))
-            .is_err());
+        let other = if first_slot == "1-4-3" {
+            "keys"
+        } else {
+            "knobs"
+        };
+        assert!(hub.control(&format!("move {other} {first_slot}")).is_err());
         let lines = hub.control("orientation vertical").unwrap();
         assert!(lines[0].contains("vertical"));
         assert_eq!(hub.orientation(), Orientation::Vertical);

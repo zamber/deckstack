@@ -288,8 +288,10 @@ fn deck_set_changed(
     known: &[(ModuleId, DeviceKey)],
     extra_ids: &[ModuleId],
 ) -> bool {
-    let mut now: HashSet<(ModuleId, Option<ds_device::slot::Slot>)> =
-        list.iter().map(|m| (m.module_id.clone(), m.slot.clone())).collect();
+    let mut now: HashSet<(ModuleId, Option<ds_device::slot::Slot>)> = list
+        .iter()
+        .map(|m| (m.module_id.clone(), m.slot.clone()))
+        .collect();
     let mut current: HashSet<(ModuleId, Option<ds_device::slot::Slot>)> = known
         .iter()
         .map(|(id, key)| (id.clone(), Some(key.slot.clone())))
@@ -1720,14 +1722,21 @@ mod tests {
 
     // ------------------------------------------------------------- deck_set_changed
 
-    fn hid_info(kind: ds_protocol::ModuleKind, serial: &str, slot: Option<&str>) -> ds_device::hid::HidModuleInfo {
+    fn hid_info(
+        kind: ds_protocol::ModuleKind,
+        serial: &str,
+        slot: Option<&str>,
+    ) -> ds_device::hid::HidModuleInfo {
         ds_device::hid::HidModuleInfo {
             info: module_info(kind),
             path: std::ffi::CString::new("/dev/bus/usb/003/035").unwrap(),
             serial: Some(serial.to_string()),
             product_string: None,
             slot: slot.and_then(|s| ds_device::slot::Slot::parse(s)),
-            module_id: ModuleId { kind, serial: serial.to_string() },
+            module_id: ModuleId {
+                kind,
+                serial: serial.to_string(),
+            },
         }
     }
 
@@ -1739,8 +1748,14 @@ mod tests {
         let knobs = ds_protocol::ModuleKind::Knobs;
         let serial = "MHKB03AA221252301767";
         let known = vec![(
-            ModuleId { kind: knobs, serial: serial.into() },
-            DeviceKey::new(ds_device::slot::Slot::parse("1-4-3").unwrap(), ds_protocol::Orientation::Horizontal),
+            ModuleId {
+                kind: knobs,
+                serial: serial.into(),
+            },
+            DeviceKey::new(
+                ds_device::slot::Slot::parse("1-4-3").unwrap(),
+                ds_protocol::Orientation::Horizontal,
+            ),
         )];
         // same module, same serial, still at the old slot -> no change
         let same = vec![hid_info(knobs, serial, Some("1-4-3"))];
@@ -1758,6 +1773,13 @@ mod tests {
         assert!(deck_set_changed(&added, &known, &[]));
         // module without a slot (fallback identity) tracked via extra_ids -> no change
         let noslot = vec![hid_info(knobs, serial, None)];
-        assert!(!deck_set_changed(&noslot, &[], &[ModuleId { kind: knobs, serial: serial.into() }]));
+        assert!(!deck_set_changed(
+            &noslot,
+            &[],
+            &[ModuleId {
+                kind: knobs,
+                serial: serial.into()
+            }]
+        ));
     }
 }

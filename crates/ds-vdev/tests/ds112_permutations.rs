@@ -21,7 +21,7 @@ use ds_device::transport::Transport;
 use ds_device::vtransport::virtual_module_id;
 use ds_device::DeviceUri;
 use ds_protocol::{ModuleKind, Orientation};
-use ds_vdev::{sha256_hex, Hub, HubConfig, Target, VdevServer};
+use ds_vdev::{reference_slot, sha256_hex, Hub, HubConfig, Target, VdevServer};
 
 /// Every connector port path observed in the SALON-001 sweeps, plus the base MCU slot.
 const CONNECTORS: [&str; 28] = [
@@ -61,6 +61,23 @@ fn solid_jpeg_key0(rgb: [u8; 3]) -> Vec<u8> {
     v
 }
 
+/// Move `kind` to `slot`, first reseating whichever other module currently occupies that
+/// connector (a connector seats exactly one module — the vdev rejects occupied-slot moves,
+/// like the physical hub does).
+fn move_to(hub: &Hub, kind: ModuleKind, slot: &Slot) {
+    let current = hub.slots();
+    if let Some((other, _)) = current.iter().find(|(k, s)| s == slot && *k != kind) {
+        let other = *other;
+        let free = CONNECTORS
+            .iter()
+            .map(|s| Slot::parse(s).unwrap())
+            .find(|s| !current.iter().any(|(_, s2)| s2 == s))
+            .expect("a free connector exists");
+        hub.set_slot(other, free).unwrap();
+    }
+    hub.set_slot(kind, slot.clone()).unwrap();
+}
+
 #[test]
 fn permutation_matrix_kind_x_connector_x_orientation() {
     let dir = test_dir("matrix");
@@ -78,7 +95,7 @@ fn permutation_matrix_kind_x_connector_x_orientation() {
                 if kind == ModuleKind::Base && slot_s != BASE_MCU_SLOT {
                     continue; // the base MCU sits at its own slot
                 }
-                hub.set_slot(kind, slot.clone()).unwrap();
+                move_to(hub, kind, &slot);
                 hub.set_orientation(orientation);
 
                 // a fresh connection per permutation (a replug): handshake + slot read
@@ -132,8 +149,7 @@ fn keys_frame_sha_intact_across_every_connector_and_orientation() {
             continue;
         }
         for orientation in [Orientation::Horizontal, Orientation::Vertical] {
-            hub.set_slot(ModuleKind::Keys, Slot::parse(slot_s).unwrap())
-                .unwrap();
+            move_to(&hub, ModuleKind::Keys, &Slot::parse(slot_s).unwrap());
             hub.set_orientation(orientation);
             let t = ds_device::open(&uri).unwrap();
             let keys = virtual_module_id(ModuleKind::Keys);
@@ -158,11 +174,14 @@ fn move_then_replug_keeps_position_identity_and_frame_sha() {
     let hub = server.hub();
     let uri = DeviceUri::parse(&format!("virtual:{}", sock.display())).unwrap();
 
-    // initial seating: keys at its rot0 anchor 1-3-4, base flat
+    // initial seating: keys at its rot0 reference anchor, base flat
     let t = ds_device::open(&uri).unwrap();
     let keys = virtual_module_id(ModuleKind::Keys);
     hotplug::handshake_module(&*t, &keys, fast_cfg()).unwrap();
-    assert_eq!(t.module_slot(ModuleKind::Keys).unwrap().as_str(), "1-3-4");
+    assert_eq!(
+        t.module_slot(ModuleKind::Keys).unwrap(),
+        reference_slot(ModuleKind::Keys)
+    );
     let known = hotplug::identity_keys(&*t, Orientation::Horizontal);
     assert!(hotplug::placement_changes(&*t, Orientation::Horizontal, &known).is_empty());
 
@@ -176,8 +195,7 @@ fn move_then_replug_keeps_position_identity_and_frame_sha() {
 
     // MOVE the keys module to another connector (same serial/pid): the identity key changes
     // with the position, and a rescan of the still-open transport sees it
-    hub.set_slot(ModuleKind::Keys, Slot::parse("3-1").unwrap())
-        .unwrap();
+    move_to(&hub, ModuleKind::Keys, &Slot::parse("3-1").unwrap());
     let changes = hotplug::placement_changes(&*t, Orientation::Horizontal, &known);
     assert_eq!(changes.len(), 1, "the move is a placement change");
     assert_eq!(
