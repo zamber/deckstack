@@ -329,6 +329,7 @@ class SafetyVdev(unittest.TestCase):
                              "an output write hit %s before the handshake" % name)
         # after driving traffic, image writes on keys come after the handshake
         _drive_device_traffic(self.fake_stack.ds)
+        time.sleep(1.0)  # let the device tasks drain the push channels (bounded settle)
         frames = fake.recorded()
         key_writes = [f for f in frames if f[2] == PID_KEYS and f[1] == KIND_WRITE]
         self.assertTrue(key_writes, "no image writes reached the keys module")
