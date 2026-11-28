@@ -1,0 +1,11 @@
+# DS-139 journal excerpt — ds-daemon[1535765] (deployed live daemon, pid constant across all 4 watches)
+# 2026-11-28 22:00 -> now (CET). All rescan / deck-changed / disconnect / connect / placement / re-handshake / re-push / orientation lines.
+# The 22:48:10-22:48:17 block is the live reseat episode of this session (dial reseated to slot 1-2-3); no hardware events during the 23:02-23:45 watch windows.
+lis 28 22:48:02 bazzite ds-daemon[1535765]: {"level":"info","msg":"base orientation -> horizontal","target":"ds-daemon::device","ts_ms":1795902482458}
+lis 28 22:48:04 bazzite ds-daemon[1535765]: {"level":"info","msg":"base orientation -> vertical","target":"ds-daemon::device","ts_ms":1795902484426}
+lis 28 22:48:10 bazzite ds-daemon[1535765]: {"level":"warn","msg":"device disconnected","target":"ds-daemon::device","ts_ms":1795902490708}
+lis 28 22:48:11 bazzite ds-daemon[1535765]: {"level":"info","msg":"connected to hid:: 2 module(s) handshaken [base fw=?, knobs fw=?], 0 unhealthy","target":"ds-daemon::device","ts_ms":1795902491746}
+lis 28 22:48:11 bazzite ds-daemon[1535765]: {"level":"info","msg":"re-pushing 1 cached target(s) after (re)connect","target":"ds-daemon::device","ts_ms":1795902491746}
+lis 28 22:48:16 bazzite ds-daemon[1535765]: {"level":"warn","msg":"rescan: deck changed (3 enumerated vs 2 recorded: +MHDD01AA221252301435:1-2-3); reconnecting","target":"ds-daemon::device","ts_ms":1795902496185}
+lis 28 22:48:17 bazzite ds-daemon[1535765]: {"level":"info","msg":"connected to hid:: 3 module(s) handshaken [base fw=?, knobs fw=?, dial fw=01.00.04.00], 0 unhealthy","target":"ds-daemon::device","ts_ms":1795902497613}
+lis 28 22:48:17 bazzite ds-daemon[1535765]: {"level":"info","msg":"re-pushing 1 cached target(s) after (re)connect","target":"ds-daemon::device","ts_ms":1795902497613}

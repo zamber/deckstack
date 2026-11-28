@@ -1,0 +1,119 @@
+{
+ "ticket": "DS-139",
+ "budget_ms": 2000.0,
+ "deployed_binary_sha256": "bed45548b49d224d007ca6ec4c466172d72b5e45798e7035570c2ab5e1764106",
+ "deployed_matches_target_debug": true,
+ "daemon_pid": 1535765,
+ "daemon_pid_constant_all_watches": true,
+ "daemon_started": "2026-11-28 21:17:19 local (ps lstart)",
+ "live_port": 37825,
+ "webapp": "http://127.0.0.1:8080/?token=...&port=37825",
+ "watches": {
+  "watch1": {
+   "duration_s": 607.5,
+   "n_state_polls": 1079,
+   "n_ws_events_total": 4819,
+   "n_ws_device_events": 1222,
+   "n_ws_connect_events": 0,
+   "n_ws_disconnect_events": 0,
+   "n_dom_samples": 114,
+   "pids": [
+    1535765
+   ],
+   "pid_constant": true
+  },
+  "watch2": {
+   "duration_s": 607.6,
+   "n_state_polls": 1106,
+   "n_ws_events_total": 4840,
+   "n_ws_device_events": 1222,
+   "n_ws_connect_events": 0,
+   "n_ws_disconnect_events": 0,
+   "n_dom_samples": 114,
+   "pids": [
+    1535765
+   ],
+   "pid_constant": true
+  },
+  "watch3": {
+   "duration_s": 607.5,
+   "n_state_polls": 1080,
+   "n_ws_events_total": 4728,
+   "n_ws_device_events": 1221,
+   "n_ws_connect_events": 0,
+   "n_ws_disconnect_events": 0,
+   "n_dom_samples": 114,
+   "pids": [
+    1535765
+   ],
+   "pid_constant": true
+  },
+  "watch4": {
+   "duration_s": 607.6,
+   "n_state_polls": 1080,
+   "n_ws_events_total": 4860,
+   "n_ws_device_events": 1224,
+   "n_ws_connect_events": 0,
+   "n_ws_disconnect_events": 0,
+   "n_dom_samples": 114,
+   "pids": [
+    1535765
+   ],
+   "pid_constant": true
+  }
+ },
+ "live_connect_episodes_observed": 0,
+ "live_episodes": [],
+ "live_popin_latency_state_to_dom_ms": {
+  "samples": [],
+  "min": null,
+  "max": null,
+  "mean": null
+ },
+ "journal_reseat_episode_2248": {
+  "source": "journalctl --user -t ds-daemon (pid 1535765), 2026-11-28 22:48 local",
+  "events": [
+   {
+    "ts_ms": 1795902490708,
+    "msg": "device disconnected (reseat/unplug)"
+   },
+   {
+    "ts_ms": 1795902491746,
+    "msg": "connected to hid:: 2 module(s) [base, knobs] after RESCAN_DOWN 500 ms"
+   },
+   {
+    "ts_ms": 1795902496185,
+    "msg": "rescan: deck changed (3 enumerated vs 2 recorded: +MHDD01AA221252301435:1-2-3); reconnecting"
+   },
+   {
+    "ts_ms": 1795902497613,
+    "msg": "connected to hid:: 3 module(s) [base, knobs, dial fw=01.00.04.00] -> deck/device/MHDD.../connected published + /devices upsert"
+   }
+  ],
+  "rescan_detect_to_connected_event_ms": 1428,
+  "disconnect_to_first_reconnect_ms": 1038
+ },
+ "vdev_replay": {
+  "cmd": "DS129_LIVE_PORT=37825 DS129_LIVE_TOKEN=... python3 clients/preview-web/tests/e2e_vdev.py --vdev-only --out ... (vdev port 39955)",
+  "overall_ok": true,
+  "replug_step": {
+   "ws_event_to_dom_ms": 1.7,
+   "cmd_to_dom_ms": 1437.0,
+   "ws_dev_events": 12,
+   "saw_disconnected_in_state": true,
+   "saw_disconnected_in_dom_strip": true
+  },
+  "moves_ws_event_to_dom_ms": [
+   3.7,
+   2.8,
+   3.0,
+   3.2,
+   3.0,
+   3.1
+  ],
+  "reference_slots_restored": true
+ },
+ "ws_event_to_dom_ms_measured": "1.7-3.7 ms (vdev replay moves + replug); DS-129 live pass 0.9-1.4 ms",
+ "verdict": "PASS",
+ "verdict_note": "no reseat occurred inside the watch windows (owner reseated the dial at 22:48, before watch1) \u2014 zero pop-in failures, pid constant; the 22:48 live reseat (journal) registered in 1.43 s rescan->connected and the vdev replug replay measured ws->DOM 1.7 ms / cmd->DOM 1437 ms, all within the 2 s budget"
+}

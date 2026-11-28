@@ -1,0 +1,1481 @@
+{
+ "overall_ok": true,
+ "runs": {
+  "vdev": {
+   "ok": true,
+   "results": [
+    {
+     "step": "00-baseline",
+     "cmd": "initial open",
+     "ok": true,
+     "checks": [
+      {
+       "name": "dom==solver",
+       "ok": true,
+       "detail": ""
+      },
+      {
+       "name": "no-overlap",
+       "ok": true,
+       "detail": "None"
+      },
+      {
+       "name": "offdeck-strip",
+       "ok": true,
+       "detail": "exp=[('dial', '1-3-4', 'no fit'), ('knobs', '1-2-3', 'no fit'), ('rollers', '3-3', 'no fit')] dom=[('dial', '1-3-4', 'no fit'), ('knobs', '1-2-3', 'no fit'), ('rollers', '3-3', 'no fit')]"
+      },
+      {
+       "name": "no-reload(__nore=1)",
+       "ok": true,
+       "detail": "nore=1"
+      },
+      {
+       "name": "ws-connected",
+       "ok": true,
+       "detail": "connected"
+      },
+      {
+       "name": "no-flicker",
+       "ok": true,
+       "detail": "flicker=[]"
+      },
+      {
+       "name": "initial-dom==solver",
+       "ok": true,
+       "detail": ""
+      },
+      {
+       "name": "screenshot",
+       "ok": true,
+       "detail": "ds129-00-baseline.png"
+      }
+     ],
+     "perf": {
+      "page_open_to_ws_hello_ms": 46.1000000089407,
+      "page_open_to_first_frame_ms": 51.20000000298023,
+      "wall_goto_to_first_frame_ms": 240.4,
+      "render_count_at_open": 1
+     },
+     "dom": {
+      "mods": [
+       {
+        "kind": "keys",
+        "slot": "2-3",
+        "col": 0,
+        "row": 1,
+        "rot": 0,
+        "w": 4,
+        "h": 3
+       },
+       {
+        "kind": "faders",
+        "slot": "1-1-3",
+        "col": 4,
+        "row": 0,
+        "rot": 0,
+        "w": 2,
+        "h": 4
+       }
+      ],
+      "offText": "dial \u00b7 slot 1-3-4 (connector taken / no fit)   knobs \u00b7 slot 1-2-3 (connector taken / no fit)   rollers \u00b7 slot 3-3 (connector taken / no fit)",
+      "rev": "414",
+      "renderCount": 1
+     }
+    },
+    {
+     "step": "01-faders-1-2-1",
+     "cmd": "ds-vdevctl move faders 1-2-1",
+     "ok": true,
+     "checks": [
+      {
+       "name": "dom==solver",
+       "ok": true,
+       "detail": ""
+      },
+      {
+       "name": "no-overlap",
+       "ok": true,
+       "detail": "None"
+      },
+      {
+       "name": "offdeck-strip",
+       "ok": true,
+       "detail": "exp=[('faders', '1-2-1', 'no matrix entry'), ('knobs', '1-2-3', 'no fit'), ('rollers', '3-3', 'no fit')] dom=[('faders', '1-2-1', 'no matrix entry'), ('knobs', '1-2-3', 'no fit'), ('rollers', '3-3', 'no fit')]"
+      },
+      {
+       "name": "no-reload(__nore=1)",
+       "ok": true,
+       "detail": "nore=1"
+      },
+      {
+       "name": "ws-connected",
+       "ok": true,
+       "detail": "connected"
+      },
+      {
+       "name": "no-flicker",
+       "ok": true,
+       "detail": "flicker=[]"
+      },
+      {
+       "name": "move-accepted",
+       "ok": true,
+       "detail": "moved faders pid=0x0200 slot=1-2-1 position=68"
+      },
+      {
+       "name": "state-published",
+       "ok": true,
+       "detail": "kind faders at slot 1-2-1 in /preview/api/state"
+      },
+      {
+       "name": "screenshot",
+       "ok": true,
+       "detail": "ds129-01-faders-1-2-1.png"
+      }
+     ],
+     "perf": {
+      "cmd_to_dom_ms": 1658.1,
+      "ws_event_to_dom_ms": 3.7,
+      "ws_dev_events": 1,
+      "ws_dev_events_raw": 1,
+      "state_published": true,
+      "ctl_out": "moved faders pid=0x0200 slot=1-2-1 position=68",
+      "rev_after": "415"
+     },
+     "dom": {
+      "mods": [
+       {
+        "kind": "keys",
+        "slot": "2-3",
+        "col": 0,
+        "row": 1,
+        "rot": 0,
+        "w": 4,
+        "h": 3
+       },
+       {
+        "kind": "dial",
+        "slot": "1-3-4",
+        "col": 4,
+        "row": 2,
+        "rot": 0,
+        "w": 2,
+        "h": 2
+       }
+      ],
+      "offText": "faders \u00b7 slot 1-2-1 (no matrix entry)   knobs \u00b7 slot 1-2-3 (connector taken / no fit)   rollers \u00b7 slot 3-3 (connector taken / no fit)",
+      "rev": "415",
+      "renderCount": 2
+     }
+    },
+    {
+     "step": "02-dial-1-1-3",
+     "cmd": "ds-vdevctl move dial 1-1-3",
+     "ok": true,
+     "checks": [
+      {
+       "name": "dom==solver",
+       "ok": true,
+       "detail": ""
+      },
+      {
+       "name": "no-overlap",
+       "ok": true,
+       "detail": "None"
+      },
+      {
+       "name": "offdeck-strip",
+       "ok": true,
+       "detail": "exp=[('faders', '1-2-1', 'no matrix entry'), ('knobs', '1-2-3', 'no fit'), ('rollers', '3-3', 'no fit')] dom=[('faders', '1-2-1', 'no matrix entry'), ('knobs', '1-2-3', 'no fit'), ('rollers', '3-3', 'no fit')]"
+      },
+      {
+       "name": "no-reload(__nore=1)",
+       "ok": true,
+       "detail": "nore=1"
+      },
+      {
+       "name": "ws-connected",
+       "ok": true,
+       "detail": "connected"
+      },
+      {
+       "name": "no-flicker",
+       "ok": true,
+       "detail": "flicker=[]"
+      },
+      {
+       "name": "move-accepted",
+       "ok": true,
+       "detail": "moved dial pid=0x0206 slot=1-1-3 position=66"
+      },
+      {
+       "name": "state-published",
+       "ok": true,
+       "detail": "kind dial at slot 1-1-3 in /preview/api/state"
+      },
+      {
+       "name": "screenshot",
+       "ok": true,
+       "detail": "ds129-02-dial-1-1-3.png"
+      }
+     ],
+     "perf": {
+      "cmd_to_dom_ms": 1809.7,
+      "ws_event_to_dom_ms": 2.8,
+      "ws_dev_events": 1,
+      "ws_dev_events_raw": 1,
+      "state_published": true,
+      "ctl_out": "moved dial pid=0x0206 slot=1-1-3 position=66",
+      "rev_after": "416"
+     },
+     "dom": {
+      "mods": [
+       {
+        "kind": "keys",
+        "slot": "2-3",
+        "col": 0,
+        "row": 1,
+        "rot": 0,
+        "w": 4,
+        "h": 3
+       },
+       {
+        "kind": "dial",
+        "slot": "1-1-3",
+        "col": 4,
+        "row": 2,
+        "rot": 0,
+        "w": 2,
+        "h": 2
+       }
+      ],
+      "offText": "faders \u00b7 slot 1-2-1 (no matrix entry)   knobs \u00b7 slot 1-2-3 (connector taken / no fit)   rollers \u00b7 slot 3-3 (connector taken / no fit)",
+      "rev": "416",
+      "renderCount": 3
+     }
+    },
+    {
+     "step": "03-keys-2-2",
+     "cmd": "ds-vdevctl move keys 2-2",
+     "ok": true,
+     "checks": [
+      {
+       "name": "dom==solver",
+       "ok": true,
+       "detail": ""
+      },
+      {
+       "name": "no-overlap",
+       "ok": true,
+       "detail": "None"
+      },
+      {
+       "name": "offdeck-strip",
+       "ok": true,
+       "detail": "exp=[('faders', '1-2-1', 'no matrix entry'), ('knobs', '1-2-3', 'no fit'), ('rollers', '3-3', 'no fit')] dom=[('faders', '1-2-1', 'no matrix entry'), ('knobs', '1-2-3', 'no fit'), ('rollers', '3-3', 'no fit')]"
+      },
+      {
+       "name": "no-reload(__nore=1)",
+       "ok": true,
+       "detail": "nore=1"
+      },
+      {
+       "name": "ws-connected",
+       "ok": true,
+       "detail": "connected"
+      },
+      {
+       "name": "no-flicker",
+       "ok": true,
+       "detail": "flicker=[]"
+      },
+      {
+       "name": "move-accepted",
+       "ok": true,
+       "detail": "moved keys pid=0x01fe slot=2-2 position=21"
+      },
+      {
+       "name": "state-published",
+       "ok": true,
+       "detail": "kind keys at slot 2-2 in /preview/api/state"
+      },
+      {
+       "name": "screenshot",
+       "ok": true,
+       "detail": "ds129-03-keys-2-2.png"
+      }
+     ],
+     "perf": {
+      "cmd_to_dom_ms": 1961.1,
+      "ws_event_to_dom_ms": 3.0,
+      "ws_dev_events": 1,
+      "ws_dev_events_raw": 1,
+      "state_published": true,
+      "ctl_out": "moved keys pid=0x01fe slot=2-2 position=21",
+      "rev_after": "417"
+     },
+     "dom": {
+      "mods": [
+       {
+        "kind": "keys",
+        "slot": "2-2",
+        "col": 0,
+        "row": 0,
+        "rot": 0,
+        "w": 4,
+        "h": 3
+       },
+       {
+        "kind": "dial",
+        "slot": "1-1-3",
+        "col": 4,
+        "row": 2,
+        "rot": 0,
+        "w": 2,
+        "h": 2
+       }
+      ],
+      "offText": "faders \u00b7 slot 1-2-1 (no matrix entry)   knobs \u00b7 slot 1-2-3 (connector taken / no fit)   rollers \u00b7 slot 3-3 (connector taken / no fit)",
+      "rev": "417",
+      "renderCount": 4
+     }
+    },
+    {
+     "step": "04-keys-1-3-4",
+     "cmd": "ds-vdevctl move keys 1-3-4",
+     "ok": true,
+     "checks": [
+      {
+       "name": "dom==solver",
+       "ok": true,
+       "detail": ""
+      },
+      {
+       "name": "no-overlap",
+       "ok": true,
+       "detail": "None"
+      },
+      {
+       "name": "offdeck-strip",
+       "ok": true,
+       "detail": "exp=[('dial', '1-1-3', 'no fit'), ('faders', '1-2-1', 'no matrix entry'), ('rollers', '3-3', 'no fit')] dom=[('dial', '1-1-3', 'no fit'), ('faders', '1-2-1', 'no matrix entry'), ('rollers', '3-3', 'no fit')]"
+      },
+      {
+       "name": "no-reload(__nore=1)",
+       "ok": true,
+       "detail": "nore=1"
+      },
+      {
+       "name": "ws-connected",
+       "ok": true,
+       "detail": "connected"
+      },
+      {
+       "name": "no-flicker",
+       "ok": true,
+       "detail": "flicker=[]"
+      },
+      {
+       "name": "move-accepted",
+       "ok": true,
+       "detail": "moved keys pid=0x01fe slot=1-3-4 position=75"
+      },
+      {
+       "name": "state-published",
+       "ok": true,
+       "detail": "kind keys at slot 1-3-4 in /preview/api/state"
+      },
+      {
+       "name": "screenshot",
+       "ok": true,
+       "detail": "ds129-04-keys-1-3-4.png"
+      }
+     ],
+     "perf": {
+      "cmd_to_dom_ms": 1962.0,
+      "ws_event_to_dom_ms": 3.2,
+      "ws_dev_events": 1,
+      "ws_dev_events_raw": 1,
+      "state_published": true,
+      "ctl_out": "moved keys pid=0x01fe slot=1-3-4 position=75",
+      "rev_after": "418"
+     },
+     "dom": {
+      "mods": [
+       {
+        "kind": "keys",
+        "slot": "1-3-4",
+        "col": 2,
+        "row": 1,
+        "rot": 0,
+        "w": 4,
+        "h": 3
+       },
+       {
+        "kind": "knobs",
+        "slot": "1-2-3",
+        "col": 0,
+        "row": 0,
+        "rot": 0,
+        "w": 2,
+        "h": 2
+       }
+      ],
+      "offText": "faders \u00b7 slot 1-2-1 (no matrix entry)   dial \u00b7 slot 1-1-3 (connector taken / no fit)   rollers \u00b7 slot 3-3 (connector taken / no fit)",
+      "rev": "418",
+      "renderCount": 5
+     }
+    },
+    {
+     "step": "05-rollers-1-1-4",
+     "cmd": "ds-vdevctl move rollers 1-1-4",
+     "ok": true,
+     "checks": [
+      {
+       "name": "dom==solver",
+       "ok": true,
+       "detail": ""
+      },
+      {
+       "name": "no-overlap",
+       "ok": true,
+       "detail": "None"
+      },
+      {
+       "name": "offdeck-strip",
+       "ok": true,
+       "detail": "exp=[('dial', '1-1-3', 'no fit'), ('faders', '1-2-1', 'no matrix entry'), ('rollers', '1-1-4', 'no fit')] dom=[('dial', '1-1-3', 'no fit'), ('faders', '1-2-1', 'no matrix entry'), ('rollers', '1-1-4', 'no fit')]"
+      },
+      {
+       "name": "no-reload(__nore=1)",
+       "ok": true,
+       "detail": "nore=1"
+      },
+      {
+       "name": "ws-connected",
+       "ok": true,
+       "detail": "connected"
+      },
+      {
+       "name": "no-flicker",
+       "ok": true,
+       "detail": "flicker=[]"
+      },
+      {
+       "name": "move-accepted",
+       "ok": true,
+       "detail": "moved rollers pid=0x0204 slot=1-1-4 position=67"
+      },
+      {
+       "name": "state-published",
+       "ok": true,
+       "detail": "kind rollers at slot 1-1-4 in /preview/api/state"
+      },
+      {
+       "name": "screenshot",
+       "ok": true,
+       "detail": "ds129-05-rollers-1-1-4.png"
+      }
+     ],
+     "perf": {
+      "cmd_to_dom_ms": 1963.8,
+      "ws_event_to_dom_ms": 3.0,
+      "ws_dev_events": 1,
+      "ws_dev_events_raw": 1,
+      "state_published": true,
+      "ctl_out": "moved rollers pid=0x0204 slot=1-1-4 position=67",
+      "rev_after": "419"
+     },
+     "dom": {
+      "mods": [
+       {
+        "kind": "keys",
+        "slot": "1-3-4",
+        "col": 2,
+        "row": 1,
+        "rot": 0,
+        "w": 4,
+        "h": 3
+       },
+       {
+        "kind": "knobs",
+        "slot": "1-2-3",
+        "col": 0,
+        "row": 0,
+        "rot": 0,
+        "w": 2,
+        "h": 2
+       }
+      ],
+      "offText": "faders \u00b7 slot 1-2-1 (no matrix entry)   dial \u00b7 slot 1-1-3 (connector taken / no fit)   rollers \u00b7 slot 1-1-4 (connector taken / no fit)",
+      "rev": "419",
+      "renderCount": 6
+     }
+    },
+    {
+     "step": "06-knobs-1-4-3",
+     "cmd": "ds-vdevctl move knobs 1-4-3",
+     "ok": true,
+     "checks": [
+      {
+       "name": "dom==solver",
+       "ok": true,
+       "detail": ""
+      },
+      {
+       "name": "no-overlap",
+       "ok": true,
+       "detail": "None"
+      },
+      {
+       "name": "offdeck-strip",
+       "ok": true,
+       "detail": "exp=[('dial', '1-1-3', 'no fit'), ('faders', '1-2-1', 'no matrix entry'), ('knobs', '1-4-3', 'no fit'), ('rollers', '1-1-4', 'no fit')] dom=[('dial', '1-1-3', 'no fit'), ('faders', '1-2-1', 'no matrix entry'), ('knobs', '1-4-3', 'no fit'), ('rollers', '1-1-4', 'no fit')]"
+      },
+      {
+       "name": "no-reload(__nore=1)",
+       "ok": true,
+       "detail": "nore=1"
+      },
+      {
+       "name": "ws-connected",
+       "ok": true,
+       "detail": "connected"
+      },
+      {
+       "name": "no-flicker",
+       "ok": true,
+       "detail": "flicker=[]"
+      },
+      {
+       "name": "move-accepted",
+       "ok": true,
+       "detail": "moved knobs pid=0x0202 slot=1-4-3 position=78"
+      },
+      {
+       "name": "state-published",
+       "ok": true,
+       "detail": "kind knobs at slot 1-4-3 in /preview/api/state"
+      },
+      {
+       "name": "screenshot",
+       "ok": true,
+       "detail": "ds129-06-knobs-1-4-3.png"
+      }
+     ],
+     "perf": {
+      "cmd_to_dom_ms": 1816.7,
+      "ws_event_to_dom_ms": 3.1,
+      "ws_dev_events": 1,
+      "ws_dev_events_raw": 1,
+      "state_published": true,
+      "ctl_out": "moved knobs pid=0x0202 slot=1-4-3 position=78",
+      "rev_after": "420"
+     },
+     "dom": {
+      "mods": [
+       {
+        "kind": "keys",
+        "slot": "1-3-4",
+        "col": 2,
+        "row": 1,
+        "rot": 0,
+        "w": 4,
+        "h": 3
+       }
+      ],
+      "offText": "faders \u00b7 slot 1-2-1 (no matrix entry)   dial \u00b7 slot 1-1-3 (connector taken / no fit)   knobs \u00b7 slot 1-4-3 (connector taken / no fit)   rollers \u00b7 slot 1-1-4 (connector taken / no fit)",
+      "rev": "420",
+      "renderCount": 7
+     }
+    },
+    {
+     "step": "07-stream-30s",
+     "cmd": "30s stream + concurrent moves",
+     "ok": true,
+     "checks": [
+      {
+       "name": "dom==solver",
+       "ok": true,
+       "detail": ""
+      },
+      {
+       "name": "no-overlap",
+       "ok": true,
+       "detail": "None"
+      },
+      {
+       "name": "offdeck-strip",
+       "ok": true,
+       "detail": "exp=[('dial', '1-1-3', 'no fit'), ('faders', '1-2-1', 'no matrix entry'), ('knobs', '1-4-3', 'no fit'), ('rollers', '1-1-4', 'no fit')] dom=[('dial', '1-1-3', 'no fit'), ('faders', '1-2-1', 'no matrix entry'), ('knobs', '1-4-3', 'no fit'), ('rollers', '1-1-4', 'no fit')]"
+      },
+      {
+       "name": "no-reload(__nore=1)",
+       "ok": true,
+       "detail": "nore=1"
+      },
+      {
+       "name": "ws-connected",
+       "ok": true,
+       "detail": "connected"
+      },
+      {
+       "name": "no-flicker",
+       "ok": true,
+       "detail": "flicker=[]"
+      },
+      {
+       "name": "screenshot",
+       "ok": true,
+       "detail": "ds129-07-stream-30s.png"
+      }
+     ],
+     "perf": {
+      "duration_s": 30.0,
+      "samples": 295,
+      "blank_screen_samples": 0,
+      "flicker_events": [],
+      "ever_set_kinds": {
+       "keys": true
+      },
+      "frame_stream": {
+       "keys": {
+        "responses": 304,
+        "distinct_shas": 1,
+        "resp_gap_ms": {
+         "min": 137.6,
+         "max": 142.4,
+         "mean": 140.0
+        },
+        "new_frame_gap_ms": {
+         "min": null,
+         "max": null
+        }
+       },
+       "dial": {
+        "responses": 304,
+        "distinct_shas": 0,
+        "resp_gap_ms": {
+         "min": 137.3,
+         "max": 142.5,
+         "mean": 140.0
+        },
+        "new_frame_gap_ms": {
+         "min": null,
+         "max": null
+        }
+       }
+      },
+      "render_count_delta": 7,
+      "stream_moves_fired": [
+       0,
+       1,
+       2,
+       3,
+       4,
+       5
+      ],
+      "rev_start": "420",
+      "rev_end": "426"
+     },
+     "dom": {
+      "mods": [
+       {
+        "kind": "keys",
+        "slot": "1-3-4",
+        "col": 2,
+        "row": 1,
+        "rot": 0,
+        "w": 4,
+        "h": 3
+       }
+      ],
+      "offText": "faders \u00b7 slot 1-2-1 (no matrix entry)   dial \u00b7 slot 1-1-3 (connector taken / no fit)   knobs \u00b7 slot 1-4-3 (connector taken / no fit)   rollers \u00b7 slot 1-1-4 (connector taken / no fit)",
+      "rev": "426",
+      "renderCount": 14
+     }
+    },
+    {
+     "step": "08-replug",
+     "cmd": "ds-vdevctl replug",
+     "ok": true,
+     "checks": [
+      {
+       "name": "dom==solver",
+       "ok": true,
+       "detail": ""
+      },
+      {
+       "name": "no-overlap",
+       "ok": true,
+       "detail": "None"
+      },
+      {
+       "name": "offdeck-strip",
+       "ok": true,
+       "detail": "exp=[('dial', '1-1-3', 'no fit'), ('faders', '1-2-1', 'no matrix entry'), ('knobs', '1-4-3', 'no fit'), ('rollers', '1-1-4', 'no fit')] dom=[('dial', '1-1-3', 'no fit'), ('faders', '1-2-1', 'no matrix entry'), ('knobs', '1-4-3', 'no fit'), ('rollers', '1-1-4', 'no fit')]"
+      },
+      {
+       "name": "no-reload(__nore=1)",
+       "ok": true,
+       "detail": "nore=1"
+      },
+      {
+       "name": "ws-connected",
+       "ok": true,
+       "detail": "connected"
+      },
+      {
+       "name": "no-flicker",
+       "ok": true,
+       "detail": "flicker=[]"
+      },
+      {
+       "name": "replug-reconnected",
+       "ok": true,
+       "detail": "rev 426->431"
+      },
+      {
+       "name": "replug-transient-seen",
+       "ok": true,
+       "detail": "state=True dom=True"
+      },
+      {
+       "name": "screenshot",
+       "ok": true,
+       "detail": "ds129-08-replug.png"
+      }
+     ],
+     "perf": {
+      "cmd_to_dom_ms": 1437.0,
+      "ws_event_to_dom_ms": 1.7,
+      "ws_dev_events": 12,
+      "saw_disconnected_in_state": true,
+      "saw_disconnected_in_dom_strip": true,
+      "ctl_out": "replug requested; 1 connection(s) will close"
+     },
+     "dom": {
+      "mods": [
+       {
+        "kind": "keys",
+        "slot": "1-3-4",
+        "col": 2,
+        "row": 1,
+        "rot": 0,
+        "w": 4,
+        "h": 3
+       }
+      ],
+      "offText": "faders \u00b7 slot 1-2-1 (no matrix entry)   dial \u00b7 slot 1-1-3 (connector taken / no fit)   knobs \u00b7 slot 1-4-3 (connector taken / no fit)   rollers \u00b7 slot 1-1-4 (connector taken / no fit)",
+      "rev": "431",
+      "renderCount": 26
+     }
+    },
+    {
+     "step": "09-restore-keys-2-3",
+     "cmd": "ds-vdevctl move keys 2-3",
+     "ok": true,
+     "checks": [
+      {
+       "name": "dom==solver",
+       "ok": true,
+       "detail": ""
+      },
+      {
+       "name": "no-overlap",
+       "ok": true,
+       "detail": "None"
+      },
+      {
+       "name": "offdeck-strip",
+       "ok": true,
+       "detail": "exp=[('faders', '1-2-1', 'no matrix entry'), ('rollers', '1-1-4', 'no fit')] dom=[('faders', '1-2-1', 'no matrix entry'), ('rollers', '1-1-4', 'no fit')]"
+      },
+      {
+       "name": "no-reload(__nore=1)",
+       "ok": true,
+       "detail": "nore=1"
+      },
+      {
+       "name": "ws-connected",
+       "ok": true,
+       "detail": "connected"
+      },
+      {
+       "name": "no-flicker",
+       "ok": true,
+       "detail": "flicker=[]"
+      },
+      {
+       "name": "move-accepted",
+       "ok": true,
+       "detail": "moved keys pid=0x01fe slot=2-3 position=22"
+      },
+      {
+       "name": "state-published",
+       "ok": true,
+       "detail": "kind keys at slot 2-3 in /preview/api/state"
+      },
+      {
+       "name": "screenshot",
+       "ok": true,
+       "detail": "ds129-09-restore-keys-2-3.png"
+      }
+     ],
+     "perf": {
+      "cmd_to_dom_ms": 1849.1,
+      "ws_event_to_dom_ms": 2.5,
+      "ws_dev_events": 1,
+      "ws_dev_events_raw": 1,
+      "state_published": true,
+      "ctl_out": "moved keys pid=0x01fe slot=2-3 position=22",
+      "rev_after": "432"
+     },
+     "dom": {
+      "mods": [
+       {
+        "kind": "keys",
+        "slot": "2-3",
+        "col": 0,
+        "row": 1,
+        "rot": 0,
+        "w": 4,
+        "h": 3
+       },
+       {
+        "kind": "dial",
+        "slot": "1-1-3",
+        "col": 4,
+        "row": 2,
+        "rot": 0,
+        "w": 2,
+        "h": 2
+       },
+       {
+        "kind": "knobs",
+        "slot": "1-4-3",
+        "col": 4,
+        "row": 0,
+        "rot": 0,
+        "w": 2,
+        "h": 2
+       }
+      ],
+      "offText": "faders \u00b7 slot 1-2-1 (no matrix entry)   rollers \u00b7 slot 1-1-4 (connector taken / no fit)",
+      "rev": "432",
+      "renderCount": 27
+     }
+    },
+    {
+     "step": "09-restore-dial-1-3-4",
+     "cmd": "ds-vdevctl move dial 1-3-4",
+     "ok": true,
+     "checks": [
+      {
+       "name": "dom==solver",
+       "ok": true,
+       "detail": ""
+      },
+      {
+       "name": "no-overlap",
+       "ok": true,
+       "detail": "None"
+      },
+      {
+       "name": "offdeck-strip",
+       "ok": true,
+       "detail": "exp=[('faders', '1-2-1', 'no matrix entry'), ('rollers', '1-1-4', 'no fit')] dom=[('faders', '1-2-1', 'no matrix entry'), ('rollers', '1-1-4', 'no fit')]"
+      },
+      {
+       "name": "no-reload(__nore=1)",
+       "ok": true,
+       "detail": "nore=1"
+      },
+      {
+       "name": "ws-connected",
+       "ok": true,
+       "detail": "connected"
+      },
+      {
+       "name": "no-flicker",
+       "ok": true,
+       "detail": "flicker=[]"
+      },
+      {
+       "name": "move-accepted",
+       "ok": true,
+       "detail": "moved dial pid=0x0206 slot=1-3-4 position=75"
+      },
+      {
+       "name": "state-published",
+       "ok": true,
+       "detail": "kind dial at slot 1-3-4 in /preview/api/state"
+      },
+      {
+       "name": "screenshot",
+       "ok": true,
+       "detail": "ds129-09-restore-dial-1-3-4.png"
+      }
+     ],
+     "perf": {
+      "cmd_to_dom_ms": 1837.1,
+      "ws_event_to_dom_ms": 2.4,
+      "ws_dev_events": 1,
+      "ws_dev_events_raw": 1,
+      "state_published": true,
+      "ctl_out": "moved dial pid=0x0206 slot=1-3-4 position=75",
+      "rev_after": "433"
+     },
+     "dom": {
+      "mods": [
+       {
+        "kind": "keys",
+        "slot": "2-3",
+        "col": 0,
+        "row": 1,
+        "rot": 0,
+        "w": 4,
+        "h": 3
+       },
+       {
+        "kind": "dial",
+        "slot": "1-3-4",
+        "col": 4,
+        "row": 2,
+        "rot": 0,
+        "w": 2,
+        "h": 2
+       },
+       {
+        "kind": "knobs",
+        "slot": "1-4-3",
+        "col": 4,
+        "row": 0,
+        "rot": 0,
+        "w": 2,
+        "h": 2
+       }
+      ],
+      "offText": "faders \u00b7 slot 1-2-1 (no matrix entry)   rollers \u00b7 slot 1-1-4 (connector taken / no fit)",
+      "rev": "433",
+      "renderCount": 28
+     }
+    },
+    {
+     "step": "09-restore-faders-1-1-3",
+     "cmd": "ds-vdevctl move faders 1-1-3",
+     "ok": true,
+     "checks": [
+      {
+       "name": "dom==solver",
+       "ok": true,
+       "detail": ""
+      },
+      {
+       "name": "no-overlap",
+       "ok": true,
+       "detail": "None"
+      },
+      {
+       "name": "offdeck-strip",
+       "ok": true,
+       "detail": "exp=[('dial', '1-3-4', 'no fit'), ('knobs', '1-4-3', 'no fit'), ('rollers', '1-1-4', 'no fit')] dom=[('dial', '1-3-4', 'no fit'), ('knobs', '1-4-3', 'no fit'), ('rollers', '1-1-4', 'no fit')]"
+      },
+      {
+       "name": "no-reload(__nore=1)",
+       "ok": true,
+       "detail": "nore=1"
+      },
+      {
+       "name": "ws-connected",
+       "ok": true,
+       "detail": "connected"
+      },
+      {
+       "name": "no-flicker",
+       "ok": true,
+       "detail": "flicker=[]"
+      },
+      {
+       "name": "move-accepted",
+       "ok": true,
+       "detail": "moved faders pid=0x0200 slot=1-1-3 position=66"
+      },
+      {
+       "name": "state-published",
+       "ok": true,
+       "detail": "kind faders at slot 1-1-3 in /preview/api/state"
+      },
+      {
+       "name": "screenshot",
+       "ok": true,
+       "detail": "ds129-09-restore-faders-1-1-3.png"
+      }
+     ],
+     "perf": {
+      "cmd_to_dom_ms": 1838.1,
+      "ws_event_to_dom_ms": 2.9,
+      "ws_dev_events": 1,
+      "ws_dev_events_raw": 1,
+      "state_published": true,
+      "ctl_out": "moved faders pid=0x0200 slot=1-1-3 position=66",
+      "rev_after": "434"
+     },
+     "dom": {
+      "mods": [
+       {
+        "kind": "keys",
+        "slot": "2-3",
+        "col": 0,
+        "row": 1,
+        "rot": 0,
+        "w": 4,
+        "h": 3
+       },
+       {
+        "kind": "faders",
+        "slot": "1-1-3",
+        "col": 4,
+        "row": 0,
+        "rot": 0,
+        "w": 2,
+        "h": 4
+       }
+      ],
+      "offText": "dial \u00b7 slot 1-3-4 (connector taken / no fit)   knobs \u00b7 slot 1-4-3 (connector taken / no fit)   rollers \u00b7 slot 1-1-4 (connector taken / no fit)",
+      "rev": "434",
+      "renderCount": 29
+     }
+    },
+    {
+     "step": "09-restore-rollers-3-3",
+     "cmd": "ds-vdevctl move rollers 3-3",
+     "ok": true,
+     "checks": [
+      {
+       "name": "dom==solver",
+       "ok": true,
+       "detail": ""
+      },
+      {
+       "name": "no-overlap",
+       "ok": true,
+       "detail": "None"
+      },
+      {
+       "name": "offdeck-strip",
+       "ok": true,
+       "detail": "exp=[('dial', '1-3-4', 'no fit'), ('knobs', '1-4-3', 'no fit'), ('rollers', '3-3', 'no fit')] dom=[('dial', '1-3-4', 'no fit'), ('knobs', '1-4-3', 'no fit'), ('rollers', '3-3', 'no fit')]"
+      },
+      {
+       "name": "no-reload(__nore=1)",
+       "ok": true,
+       "detail": "nore=1"
+      },
+      {
+       "name": "ws-connected",
+       "ok": true,
+       "detail": "connected"
+      },
+      {
+       "name": "no-flicker",
+       "ok": true,
+       "detail": "flicker=[]"
+      },
+      {
+       "name": "move-accepted",
+       "ok": true,
+       "detail": "moved rollers pid=0x0204 slot=3-3 position=26"
+      },
+      {
+       "name": "state-published",
+       "ok": true,
+       "detail": "kind rollers at slot 3-3 in /preview/api/state"
+      },
+      {
+       "name": "screenshot",
+       "ok": true,
+       "detail": "ds129-09-restore-rollers-3-3.png"
+      }
+     ],
+     "perf": {
+      "cmd_to_dom_ms": 937.6,
+      "ws_event_to_dom_ms": 2.5,
+      "ws_dev_events": 1,
+      "ws_dev_events_raw": 1,
+      "state_published": true,
+      "ctl_out": "moved rollers pid=0x0204 slot=3-3 position=26",
+      "rev_after": "435"
+     },
+     "dom": {
+      "mods": [
+       {
+        "kind": "keys",
+        "slot": "2-3",
+        "col": 0,
+        "row": 1,
+        "rot": 0,
+        "w": 4,
+        "h": 3
+       },
+       {
+        "kind": "faders",
+        "slot": "1-1-3",
+        "col": 4,
+        "row": 0,
+        "rot": 0,
+        "w": 2,
+        "h": 4
+       }
+      ],
+      "offText": "dial \u00b7 slot 1-3-4 (connector taken / no fit)   knobs \u00b7 slot 1-4-3 (connector taken / no fit)   rollers \u00b7 slot 3-3 (connector taken / no fit)",
+      "rev": "435",
+      "renderCount": 30
+     }
+    },
+    {
+     "step": "09-restore-knobs-1-2-3",
+     "cmd": "ds-vdevctl move knobs 1-2-3",
+     "ok": true,
+     "checks": [
+      {
+       "name": "dom==solver",
+       "ok": true,
+       "detail": ""
+      },
+      {
+       "name": "no-overlap",
+       "ok": true,
+       "detail": "None"
+      },
+      {
+       "name": "offdeck-strip",
+       "ok": true,
+       "detail": "exp=[('dial', '1-3-4', 'no fit'), ('knobs', '1-2-3', 'no fit'), ('rollers', '3-3', 'no fit')] dom=[('dial', '1-3-4', 'no fit'), ('knobs', '1-2-3', 'no fit'), ('rollers', '3-3', 'no fit')]"
+      },
+      {
+       "name": "no-reload(__nore=1)",
+       "ok": true,
+       "detail": "nore=1"
+      },
+      {
+       "name": "ws-connected",
+       "ok": true,
+       "detail": "connected"
+      },
+      {
+       "name": "no-flicker",
+       "ok": true,
+       "detail": "flicker=[]"
+      },
+      {
+       "name": "move-accepted",
+       "ok": true,
+       "detail": "moved knobs pid=0x0202 slot=1-2-3 position=70"
+      },
+      {
+       "name": "state-published",
+       "ok": true,
+       "detail": "kind knobs at slot 1-2-3 in /preview/api/state"
+      },
+      {
+       "name": "screenshot",
+       "ok": true,
+       "detail": "ds129-09-restore-knobs-1-2-3.png"
+      }
+     ],
+     "perf": {
+      "cmd_to_dom_ms": 1992.1,
+      "ws_event_to_dom_ms": 3.7,
+      "ws_dev_events": 1,
+      "ws_dev_events_raw": 1,
+      "state_published": true,
+      "ctl_out": "moved knobs pid=0x0202 slot=1-2-3 position=70",
+      "rev_after": "436"
+     },
+     "dom": {
+      "mods": [
+       {
+        "kind": "keys",
+        "slot": "2-3",
+        "col": 0,
+        "row": 1,
+        "rot": 0,
+        "w": 4,
+        "h": 3
+       },
+       {
+        "kind": "faders",
+        "slot": "1-1-3",
+        "col": 4,
+        "row": 0,
+        "rot": 0,
+        "w": 2,
+        "h": 4
+       }
+      ],
+      "offText": "dial \u00b7 slot 1-3-4 (connector taken / no fit)   knobs \u00b7 slot 1-2-3 (connector taken / no fit)   rollers \u00b7 slot 3-3 (connector taken / no fit)",
+      "rev": "436",
+      "renderCount": 31
+     }
+    },
+    {
+     "step": "10-restored",
+     "cmd": "ds-vdevctl slots == reference",
+     "ok": true,
+     "checks": [
+      {
+       "name": "dom==solver",
+       "ok": true,
+       "detail": ""
+      },
+      {
+       "name": "no-overlap",
+       "ok": true,
+       "detail": "None"
+      },
+      {
+       "name": "offdeck-strip",
+       "ok": true,
+       "detail": "exp=[('dial', '1-3-4', 'no fit'), ('knobs', '1-2-3', 'no fit'), ('rollers', '3-3', 'no fit')] dom=[('dial', '1-3-4', 'no fit'), ('knobs', '1-2-3', 'no fit'), ('rollers', '3-3', 'no fit')]"
+      },
+      {
+       "name": "no-reload(__nore=1)",
+       "ok": true,
+       "detail": "nore=1"
+      },
+      {
+       "name": "ws-connected",
+       "ok": true,
+       "detail": "connected"
+      },
+      {
+       "name": "no-flicker",
+       "ok": true,
+       "detail": "flicker=[]"
+      },
+      {
+       "name": "vdev-slots==reference",
+       "ok": true,
+       "detail": "slots={'base': '1-4-4', 'dial': '1-3-4', 'faders': '1-1-3', 'keys': '2-3', 'knobs': '1-2-3', 'rollers': '3-3'} expected={'base': '1-4-4', 'keys': '2-3', 'faders': '1-1-3', 'knobs': '1-2-3', 'rollers': '3-3', 'dial': '1-3-4'}"
+      },
+      {
+       "name": "screenshot",
+       "ok": true,
+       "detail": "ds129-10-restored.png"
+      }
+     ],
+     "perf": {},
+     "dom": {
+      "mods": [
+       {
+        "kind": "keys",
+        "slot": "2-3",
+        "col": 0,
+        "row": 1,
+        "rot": 0,
+        "w": 4,
+        "h": 3
+       },
+       {
+        "kind": "faders",
+        "slot": "1-1-3",
+        "col": 4,
+        "row": 0,
+        "rot": 0,
+        "w": 2,
+        "h": 4
+       }
+      ],
+      "offText": "dial \u00b7 slot 1-3-4 (connector taken / no fit)   knobs \u00b7 slot 1-2-3 (connector taken / no fit)   rollers \u00b7 slot 3-3 (connector taken / no fit)",
+      "rev": "436",
+      "renderCount": 31
+     }
+    }
+   ],
+   "perf": {
+    "moves": [
+     {
+      "step": "01-faders-1-2-1",
+      "cmd_to_dom_ms": 1658.1,
+      "ws_event_to_dom_ms": 3.7,
+      "ws_dev_events": 1,
+      "ws_dev_events_raw": 1,
+      "state_published": true,
+      "ctl_out": "moved faders pid=0x0200 slot=1-2-1 position=68",
+      "rev_after": "415"
+     },
+     {
+      "step": "02-dial-1-1-3",
+      "cmd_to_dom_ms": 1809.7,
+      "ws_event_to_dom_ms": 2.8,
+      "ws_dev_events": 1,
+      "ws_dev_events_raw": 1,
+      "state_published": true,
+      "ctl_out": "moved dial pid=0x0206 slot=1-1-3 position=66",
+      "rev_after": "416"
+     },
+     {
+      "step": "03-keys-2-2",
+      "cmd_to_dom_ms": 1961.1,
+      "ws_event_to_dom_ms": 3.0,
+      "ws_dev_events": 1,
+      "ws_dev_events_raw": 1,
+      "state_published": true,
+      "ctl_out": "moved keys pid=0x01fe slot=2-2 position=21",
+      "rev_after": "417"
+     },
+     {
+      "step": "04-keys-1-3-4",
+      "cmd_to_dom_ms": 1962.0,
+      "ws_event_to_dom_ms": 3.2,
+      "ws_dev_events": 1,
+      "ws_dev_events_raw": 1,
+      "state_published": true,
+      "ctl_out": "moved keys pid=0x01fe slot=1-3-4 position=75",
+      "rev_after": "418"
+     },
+     {
+      "step": "05-rollers-1-1-4",
+      "cmd_to_dom_ms": 1963.8,
+      "ws_event_to_dom_ms": 3.0,
+      "ws_dev_events": 1,
+      "ws_dev_events_raw": 1,
+      "state_published": true,
+      "ctl_out": "moved rollers pid=0x0204 slot=1-1-4 position=67",
+      "rev_after": "419"
+     },
+     {
+      "step": "06-knobs-1-4-3",
+      "cmd_to_dom_ms": 1816.7,
+      "ws_event_to_dom_ms": 3.1,
+      "ws_dev_events": 1,
+      "ws_dev_events_raw": 1,
+      "state_published": true,
+      "ctl_out": "moved knobs pid=0x0202 slot=1-4-3 position=78",
+      "rev_after": "420"
+     },
+     {
+      "step": "08-replug",
+      "cmd_to_dom_ms": 1437.0,
+      "ws_event_to_dom_ms": 1.7,
+      "ws_dev_events": 12,
+      "saw_disconnected_in_state": true,
+      "saw_disconnected_in_dom_strip": true,
+      "ctl_out": "replug requested; 1 connection(s) will close"
+     },
+     {
+      "step": "09-restore-keys-2-3",
+      "cmd_to_dom_ms": 1849.1,
+      "ws_event_to_dom_ms": 2.5,
+      "ws_dev_events": 1,
+      "ws_dev_events_raw": 1,
+      "state_published": true,
+      "ctl_out": "moved keys pid=0x01fe slot=2-3 position=22",
+      "rev_after": "432"
+     },
+     {
+      "step": "09-restore-dial-1-3-4",
+      "cmd_to_dom_ms": 1837.1,
+      "ws_event_to_dom_ms": 2.4,
+      "ws_dev_events": 1,
+      "ws_dev_events_raw": 1,
+      "state_published": true,
+      "ctl_out": "moved dial pid=0x0206 slot=1-3-4 position=75",
+      "rev_after": "433"
+     },
+     {
+      "step": "09-restore-faders-1-1-3",
+      "cmd_to_dom_ms": 1838.1,
+      "ws_event_to_dom_ms": 2.9,
+      "ws_dev_events": 1,
+      "ws_dev_events_raw": 1,
+      "state_published": true,
+      "ctl_out": "moved faders pid=0x0200 slot=1-1-3 position=66",
+      "rev_after": "434"
+     },
+     {
+      "step": "09-restore-rollers-3-3",
+      "cmd_to_dom_ms": 937.6,
+      "ws_event_to_dom_ms": 2.5,
+      "ws_dev_events": 1,
+      "ws_dev_events_raw": 1,
+      "state_published": true,
+      "ctl_out": "moved rollers pid=0x0204 slot=3-3 position=26",
+      "rev_after": "435"
+     },
+     {
+      "step": "09-restore-knobs-1-2-3",
+      "cmd_to_dom_ms": 1992.1,
+      "ws_event_to_dom_ms": 3.7,
+      "ws_dev_events": 1,
+      "ws_dev_events_raw": 1,
+      "state_published": true,
+      "ctl_out": "moved knobs pid=0x0202 slot=1-2-3 position=70",
+      "rev_after": "436"
+     }
+    ],
+    "open": {
+     "page_open_to_ws_hello_ms": 46.1000000089407,
+     "page_open_to_first_frame_ms": 51.20000000298023,
+     "wall_goto_to_first_frame_ms": 240.4,
+     "render_count_at_open": 1
+    },
+    "stream": {
+     "duration_s": 30.0,
+     "samples": 295,
+     "blank_screen_samples": 0,
+     "flicker_events": [],
+     "ever_set_kinds": {
+      "keys": true
+     },
+     "frame_stream": {
+      "keys": {
+       "responses": 304,
+       "distinct_shas": 1,
+       "resp_gap_ms": {
+        "min": 137.6,
+        "max": 142.4,
+        "mean": 140.0
+       },
+       "new_frame_gap_ms": {
+        "min": null,
+        "max": null
+       }
+      },
+      "dial": {
+       "responses": 304,
+       "distinct_shas": 0,
+       "resp_gap_ms": {
+        "min": 137.3,
+        "max": 142.5,
+        "mean": 140.0
+       },
+       "new_frame_gap_ms": {
+        "min": null,
+        "max": null
+       }
+      }
+     },
+     "render_count_delta": 7,
+     "stream_moves_fired": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5
+     ],
+     "rev_start": "420",
+     "rev_end": "426"
+    },
+    "final": {
+     "total_render_count": 31,
+     "total_flicker_events": [],
+     "ws_dev_events_total": 29,
+     "frame_responses_total": 766
+    }
+   }
+  }
+ }
+}

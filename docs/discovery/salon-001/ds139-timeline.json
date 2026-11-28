@@ -1,0 +1,461 @@
+{
+ "watches": {
+  "watch1": {
+   "t0_epoch_ms": 1795903372648.9062,
+   "port": 37825,
+   "stats": {
+    "duration_s": 607.5,
+    "n_state_polls": 1079,
+    "n_ws_events_total": 4819,
+    "n_ws_device_events": 1222,
+    "n_ws_connect_events": 0,
+    "n_ws_disconnect_events": 0,
+    "n_dom_samples": 114,
+    "pids": [
+     1535765
+    ],
+    "pid_constant": true,
+    "connect_episodes": []
+   },
+   "condensed": [
+    {
+     "t": 0.1,
+     "src": "watch",
+     "event": "start"
+    },
+    {
+     "t": 6853.6,
+     "src": "pid",
+     "pid": 1535765,
+     "alive": true
+    },
+    {
+     "t": 6880.0,
+     "src": "state",
+     "rev": 797170,
+     "devices": {
+      "MHBS01AA461251603330": [
+       "connected",
+       "1-4-4"
+      ],
+      "MHDD01AA221252301435": [
+       "connected",
+       "1-2-3"
+      ],
+      "MHKB03AA221252301767": [
+       "connected",
+       "4-4"
+      ],
+      "MHKD15AA431251602831": [
+       "disconnected",
+       "2-2"
+      ],
+      "MHRR02AA411251602062": [
+       "disconnected",
+       "1-1-4"
+      ]
+     }
+    },
+    {
+     "t": 8853.8,
+     "src": "pid",
+     "pid": 1535765,
+     "alive": true
+    },
+    {
+     "t": 10767.8,
+     "src": "ws",
+     "path": "/devices/MHDD01AA221252301435",
+     "rev": 797174,
+     "connection": "connected",
+     "slot": "1-2-3"
+    },
+    {
+     "t": 10767.8,
+     "src": "ws",
+     "path": "/devices/MHKB03AA221252301767",
+     "rev": 797174,
+     "connection": "connected",
+     "slot": "4-4"
+    },
+    {
+     "t": 10767.9,
+     "src": "ws",
+     "path": "/devices/MHBS01AA461251603330",
+     "rev": 797174,
+     "connection": "connected",
+     "slot": "1-4-4"
+    },
+    {
+     "t": 10767.9,
+     "src": "dom",
+     "rev": "797179",
+     "conn": "connected",
+     "mods": [
+      [
+       "MHKB03AA221252301767",
+       "knobs \u00b7 slot 4-4 \u00b7 90\u00b0",
+       false
+      ]
+     ],
+     "off": "not on deck: keys \u00b7 slot 2-2 (disconnected)   dial \u00b7 slot 1-2-3 (no matrix entry)   rollers \u00b7 slot 1-1-4 (disconnected)"
+    },
+    {
+     "t": 10853.9,
+     "src": "pid",
+     "pid": 1535765,
+     "alive": true
+    },
+    {
+     "t": 607483.4,
+     "src": "watch",
+     "event": "end"
+    }
+   ]
+  },
+  "watch2": {
+   "t0_epoch_ms": 1795904003381.6921,
+   "port": 37825,
+   "stats": {
+    "duration_s": 607.6,
+    "n_state_polls": 1106,
+    "n_ws_events_total": 4840,
+    "n_ws_device_events": 1222,
+    "n_ws_connect_events": 0,
+    "n_ws_disconnect_events": 0,
+    "n_dom_samples": 114,
+    "pids": [
+     1535765
+    ],
+    "pid_constant": true,
+    "connect_episodes": []
+   },
+   "condensed": [
+    {
+     "t": 0.1,
+     "src": "watch",
+     "event": "start"
+    },
+    {
+     "t": 7019.2,
+     "src": "pid",
+     "pid": 1535765,
+     "alive": true
+    },
+    {
+     "t": 7056.9,
+     "src": "state",
+     "rev": 804376,
+     "devices": {
+      "MHBS01AA461251603330": [
+       "connected",
+       "1-4-4"
+      ],
+      "MHDD01AA221252301435": [
+       "connected",
+       "1-2-3"
+      ],
+      "MHKB03AA221252301767": [
+       "connected",
+       "4-4"
+      ],
+      "MHKD15AA431251602831": [
+       "disconnected",
+       "2-2"
+      ],
+      "MHRR02AA411251602062": [
+       "disconnected",
+       "1-1-4"
+      ]
+     }
+    },
+    {
+     "t": 9019.4,
+     "src": "pid",
+     "pid": 1535765,
+     "alive": true
+    },
+    {
+     "t": 11001.6,
+     "src": "ws",
+     "path": "/devices/MHDD01AA221252301435",
+     "rev": 804382,
+     "connection": "connected",
+     "slot": "1-2-3"
+    },
+    {
+     "t": 11001.6,
+     "src": "ws",
+     "path": "/devices/MHKB03AA221252301767",
+     "rev": 804382,
+     "connection": "connected",
+     "slot": "4-4"
+    },
+    {
+     "t": 11001.6,
+     "src": "ws",
+     "path": "/devices/MHBS01AA461251603330",
+     "rev": 804382,
+     "connection": "connected",
+     "slot": "1-4-4"
+    },
+    {
+     "t": 11001.6,
+     "src": "dom",
+     "rev": "804384",
+     "conn": "connected",
+     "mods": [
+      [
+       "MHKB03AA221252301767",
+       "knobs \u00b7 slot 4-4 \u00b7 90\u00b0",
+       false
+      ]
+     ],
+     "off": "not on deck: keys \u00b7 slot 2-2 (disconnected)   dial \u00b7 slot 1-2-3 (no matrix entry)   rollers \u00b7 slot 1-1-4 (disconnected)"
+    },
+    {
+     "t": 11019.5,
+     "src": "pid",
+     "pid": 1535765,
+     "alive": true
+    },
+    {
+     "t": 607560.2,
+     "src": "watch",
+     "event": "end"
+    }
+   ]
+  },
+  "watch3": {
+   "t0_epoch_ms": 1795904647616.1707,
+   "port": 37825,
+   "stats": {
+    "duration_s": 607.5,
+    "n_state_polls": 1080,
+    "n_ws_events_total": 4728,
+    "n_ws_device_events": 1221,
+    "n_ws_connect_events": 0,
+    "n_ws_disconnect_events": 0,
+    "n_dom_samples": 114,
+    "pids": [
+     1535765
+    ],
+    "pid_constant": true,
+    "connect_episodes": []
+   },
+   "condensed": [
+    {
+     "t": 0.1,
+     "src": "watch",
+     "event": "start"
+    },
+    {
+     "t": 7571.1,
+     "src": "pid",
+     "pid": 1535765,
+     "alive": true
+    },
+    {
+     "t": 7608.0,
+     "src": "state",
+     "rev": 811530,
+     "devices": {
+      "MHBS01AA461251603330": [
+       "connected",
+       "1-4-4"
+      ],
+      "MHDD01AA221252301435": [
+       "connected",
+       "1-2-3"
+      ],
+      "MHKB03AA221252301767": [
+       "connected",
+       "4-4"
+      ],
+      "MHKD15AA431251602831": [
+       "disconnected",
+       "2-2"
+      ],
+      "MHRR02AA411251602062": [
+       "disconnected",
+       "1-1-4"
+      ]
+     }
+    },
+    {
+     "t": 9571.2,
+     "src": "pid",
+     "pid": 1535765,
+     "alive": true
+    },
+    {
+     "t": 12075.9,
+     "src": "ws",
+     "path": "/devices/MHDD01AA221252301435",
+     "rev": 811554,
+     "connection": "connected",
+     "slot": "1-2-3"
+    },
+    {
+     "t": 12075.9,
+     "src": "ws",
+     "path": "/devices/MHKB03AA221252301767",
+     "rev": 811554,
+     "connection": "connected",
+     "slot": "4-4"
+    },
+    {
+     "t": 12075.9,
+     "src": "ws",
+     "path": "/devices/MHBS01AA461251603330",
+     "rev": 811554,
+     "connection": "connected",
+     "slot": "1-4-4"
+    },
+    {
+     "t": 12075.9,
+     "src": "dom",
+     "rev": "811536",
+     "conn": "connected",
+     "mods": [
+      [
+       "MHKB03AA221252301767",
+       "knobs \u00b7 slot 4-4 \u00b7 90\u00b0",
+       false
+      ]
+     ],
+     "off": "not on deck: keys \u00b7 slot 2-2 (disconnected)   dial \u00b7 slot 1-2-3 (no matrix entry)   rollers \u00b7 slot 1-1-4 (disconnected)"
+    },
+    {
+     "t": 13574.2,
+     "src": "pid",
+     "pid": 1535765,
+     "alive": true
+    },
+    {
+     "t": 607450.8,
+     "src": "watch",
+     "event": "end"
+    }
+   ]
+  },
+  "watch4": {
+   "t0_epoch_ms": 1795905283833.7043,
+   "port": 37825,
+   "stats": {
+    "duration_s": 607.6,
+    "n_state_polls": 1080,
+    "n_ws_events_total": 4860,
+    "n_ws_device_events": 1224,
+    "n_ws_connect_events": 0,
+    "n_ws_disconnect_events": 0,
+    "n_dom_samples": 114,
+    "pids": [
+     1535765
+    ],
+    "pid_constant": true,
+    "connect_episodes": []
+   },
+   "condensed": [
+    {
+     "t": 0.0,
+     "src": "watch",
+     "event": "start"
+    },
+    {
+     "t": 7073.2,
+     "src": "pid",
+     "pid": 1535765,
+     "alive": true
+    },
+    {
+     "t": 7112.6,
+     "src": "state",
+     "rev": 819018,
+     "devices": {
+      "MHBS01AA461251603330": [
+       "connected",
+       "1-4-4"
+      ],
+      "MHDD01AA221252301435": [
+       "connected",
+       "1-2-3"
+      ],
+      "MHKB03AA221252301767": [
+       "connected",
+       "4-4"
+      ],
+      "MHKD15AA431251602831": [
+       "disconnected",
+       "2-2"
+      ],
+      "MHRR02AA411251602062": [
+       "disconnected",
+       "1-1-4"
+      ]
+     }
+    },
+    {
+     "t": 9073.3,
+     "src": "pid",
+     "pid": 1535765,
+     "alive": true
+    },
+    {
+     "t": 10989.6,
+     "src": "ws",
+     "path": "/devices/MHDD01AA221252301435",
+     "rev": 819024,
+     "connection": "connected",
+     "slot": "1-2-3"
+    },
+    {
+     "t": 10989.6,
+     "src": "ws",
+     "path": "/devices/MHKB03AA221252301767",
+     "rev": 819024,
+     "connection": "connected",
+     "slot": "4-4"
+    },
+    {
+     "t": 10989.6,
+     "src": "ws",
+     "path": "/devices/MHBS01AA461251603330",
+     "rev": 819024,
+     "connection": "connected",
+     "slot": "1-4-4"
+    },
+    {
+     "t": 10989.7,
+     "src": "dom",
+     "rev": "819023",
+     "conn": "connected",
+     "mods": [
+      [
+       "MHDD01AA221252301435",
+       "dial \u00b7 slot 1-2-3 \u00b7 90\u00b0",
+       false
+      ],
+      [
+       "MHKB03AA221252301767",
+       "knobs \u00b7 slot 4-4 \u00b7 90\u00b0",
+       false
+      ]
+     ],
+     "off": "not on deck: keys \u00b7 slot 2-2 (disconnected)   rollers \u00b7 slot 1-1-4 (disconnected)"
+    },
+    {
+     "t": 11073.5,
+     "src": "pid",
+     "pid": 1535765,
+     "alive": true
+    },
+    {
+     "t": 607648.4,
+     "src": "watch",
+     "event": "end"
+    }
+   ]
+  }
+ }
+}
