@@ -8,8 +8,13 @@ rotation is deduced, never read (docs/tickets/2026-11-28-placement-solver.md).
 
 Grid: flat base 6 cols x 4 rows, cell (0,0) top-left as seen by the user facing
 the deck; a vertical base transposes the logical grid to 4x6 (SALON-001
-finding 1, docs/discovery/salon-001/README.md). Modules may overhang the edge
-but keep >= 1 cell on the base (docs/tickets/2026-11-28-placement-matrix-salon.md).
+finding 1, docs/discovery/salon-001/README.md). The vertical render is the
+facing view rotated 90 deg CCW (camera-verified, DS-137: on the live vertical
+deck /dev/video1 showed dial@1-2-3 at facing-view (0,0) and knobs@4-4 at
+(0,3), which the 4x6 render shows at (0,5) and (3,5)), so the cell mapping is
+(col,row) -> (row, FLAT_COLS-1-col) and rot shifts by +90 (CCW-positive).
+Modules may overhang the edge but keep >= 1 cell on the base
+(docs/tickets/2026-11-28-placement-matrix-salon.md).
 
 Matrix schema (DS-122): {"<kind>@<slot>": {"col", "row", "rot", "confidence"}
 or {"col", "row", "rotations": [...], "confidence"}} in flat-grid coordinates,
@@ -102,9 +107,21 @@ def on_base(cells, cols, rows):
     return {(c, r) for (c, r) in cells if 0 <= c < cols and 0 <= r < rows}
 
 
-def transpose(col, row, orientation):
-    """Vertical base transposes the grid: (col,row) -> (row,col)."""
-    return (row, col) if orientation == "vertical" else (col, row)
+def map_cell(col, row, orientation):
+    """Flat-grid cell -> cell on the orientation's grid. The vertical base keeps
+    the logical grid transposed to 4x6 (SALON-001 finding 1); the vertical
+    render is the facing view rotated 90 deg CCW (camera-verified DS-137), so
+    (col,row) -> (row, FLAT_COLS-1-col)."""
+    if orientation == "vertical":
+        return (row, FLAT_COLS - 1 - col)
+    return (col, row)
+
+
+def map_rot(rot, orientation):
+    """Rotation on the orientation's grid. The vertical render is the facing view
+    rotated 90 deg CCW, so content appears rotated by an extra +90 deg CCW
+    (camera-verified DS-137): rot -> (rot + 90) % 360."""
+    return (rot + 90) % 360 if orientation == "vertical" else rot
 
 
 def top_left_from_connector(kind, cc, cr, rot, cols, rows):
@@ -134,24 +151,33 @@ def candidates_for(matrix, kind, slot, orientation, connector_semantics=False):
     """Expand the matrix entry "<kind>@<slot>" into candidate placements on the
     orientation's grid. Square 2x2 modules get all 4 in-place rotations.
     connector_semantics=True reads (col,row) as the connector cell (DS-122);
-    False reads it as the footprint top-left (legacy inline matrices)."""
+    False reads it as the footprint top-left (legacy inline matrices). The
+    vertical mapping is the camera-verified DS-137 one: every flat cell (c,r)
+    maps to (r, FLAT_COLS-1-c) and rot shifts +90, so a whole footprint maps as
+    a block (its image's top-left is (row, FLAT_COLS-1-col-w+1))."""
     entry = matrix.get(f"{kind}@{slot}")
     if entry is None:
         return []
-    col, row = transpose(entry["col"], entry["row"], orientation)
+    ecol, erow = entry["col"], entry["row"]
     rots = [0, 90, 180, 270] if kind in SQUARE_KINDS else list(entry.get("rotations") or [entry.get("rot", 0)])
     cols, rows = grid_dims(orientation)
     out, seen = [], set()
     for rot in rots:
+        vrot = map_rot(rot, orientation)
         if connector_semantics:
-            c, r, w, h = top_left_from_connector(kind, col, row, rot, cols, rows)
+            cc, cr = map_cell(ecol, erow, orientation)
+            c, r, w, h = top_left_from_connector(kind, cc, cr, vrot, cols, rows)
         else:
-            c, r = col, row
-            w, h = rotated_wh(kind, rot)
-        key = (c, r, rot)
+            w0, h0 = rotated_wh(kind, rot)
+            if orientation == "vertical":
+                c, r = erow, FLAT_COLS - 1 - ecol - w0 + 1
+            else:
+                c, r = ecol, erow
+            w, h = rotated_wh(kind, vrot)
+        key = (c, r, vrot)
         if key not in seen:
             seen.add(key)
-            out.append({"col": c, "row": r, "rot": rot, "w": w, "h": h})
+            out.append({"col": c, "row": r, "rot": vrot, "w": w, "h": h})
     return out
 
 

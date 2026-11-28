@@ -211,8 +211,15 @@
   // DS-123 solver: deduce {col,row,w,h,rot} per connected module, or unplaced.
   // Largest footprint first (keys shrinks the solution space most); candidates
   // from the matrix entry (all rotations for square 2x2 modules, which may rotate
-  // in place); vertical base transposes the grid (col,row)->(row,col); survivors
-  // ranked by orientation bias, then connector-nearest-center, then (col,row,rot).
+  // in place); the vertical base keeps the logical grid at 4x6 and the vertical
+  // render is the facing view rotated 90 deg CCW (camera-verified DS-137), so the
+  // connector cell maps (col,row)->(row,FLAT_COLS-1-col) and rot shifts +90;
+  // survivors ranked by orientation bias, then connector-nearest-center, then
+  // (col,row,rot).
+  function mapCell(col, row, vertical) {
+    return vertical ? { col: row, row: FLAT_COLS - 1 - col } : { col: col, row: row };
+  }
+  function mapRot(rot, vertical) { return vertical ? (rot + 90) % 360 : rot; }
   function solvePlacement(devs, orientation) {
     var vertical = orientation === "vertical";
     var cols = vertical ? FLAT_ROWS : FLAT_COLS, rows = vertical ? FLAT_COLS : FLAT_ROWS;
@@ -230,10 +237,12 @@
       var fp = FOOTPRINT[d.kind] || [2, 1];
       var entry = MATRIX[d.kind + "@" + (d.slot || "")];
       if (!entry) { out.push({ serial: m.serial, d: d, unplaced: "no matrix entry" }); return; }
-      var rots = SQUARE_KINDS[d.kind] ? [0, 90, 180, 270] : (entry.rotations || [entry.rot || 0]);
+      var baseRots = SQUARE_KINDS[d.kind] ? [0, 90, 180, 270] : (entry.rotations || [entry.rot || 0]);
       var cands = [];
-      rots.forEach(function (rot) {
-        var cc = vertical ? entry.row : entry.col, cr = vertical ? entry.col : entry.row;
+      baseRots.forEach(function (r0) {
+        var rot = mapRot(r0, vertical);
+        var mc = mapCell(entry.col, entry.row, vertical);
+        var cc = mc.col, cr = mc.row;
         var tl = topLeftOf(d.kind, fp, cc, cr, rot, cols, rows);
         if (onBaseCells(tl.col, tl.row, tl.w, tl.h, cols, rows) < 1) { return; }
         if (cellsOverlap(used, tl.col, tl.row, tl.w, tl.h)) { return; }
@@ -349,8 +358,8 @@
       if (p.unplaced) { return; }
       var e = MATRIX[p.d.kind + "@" + (p.d.slot || "")];
       if (e && typeof e.col === "number" && typeof e.row === "number") {
-        var cc = vertical ? e.row : e.col, cr = vertical ? e.col : e.row;
-        occupied[cc + "," + cr] = true;
+        var mc = mapCell(e.col, e.row, vertical);
+        occupied[mc.col + "," + mc.row] = true;
       }
     });
     var slab = svgEl("g", { "class": "base" }, svg);
@@ -366,8 +375,8 @@
     Object.keys(MATRIX).forEach(function (k) {
       var e = MATRIX[k];
       if (!e || typeof e.col !== "number" || typeof e.row !== "number") { return; }
-      var cc = vertical ? e.row : e.col, cr = vertical ? e.col : e.row;
-      connCells[cc + "," + cr] = true;
+      var mc = mapCell(e.col, e.row, vertical);
+      connCells[mc.col + "," + mc.row] = true;
     });
     function connDot(key, onTop) {
       var parts = key.split(","), cc = +parts[0], cr = +parts[1];

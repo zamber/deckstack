@@ -145,8 +145,7 @@ slots. `connector-map-ref-labeled.csv` has the raw rows.
 ## Placement matrix (DS-122)
 
 2026-11-28. `placement-matrix.json` maps every observed `(module_kind, slot)` seating of
-the five labeled CSVs to its placement on the base's flat 6x4 cell grid:
-`"<kind>@<slot>": {"col", "row", "rot" (or "rotations"), "confidence"}`. The
+the five labeled CSVs to its placement on the base's flat 6x4 cell grid:`"<kind>@<slot>": {"col", "row", "rot" (or "rotations"), "confidence"}`. The
 consumer-facing semantics of this file — connector cell = the module's outward corner,
 the cross-position corner-indicator rule, tile rotation, the vertical transpose, and how a
 reconnecting module takes over its cell — are specified in `docs/contracts/placement.md`
@@ -154,9 +153,9 @@ reconnecting module takes over its cell — are specified in `docs/contracts/pla
 README:
 
     $ python3 docs/discovery/salon-001/validate_matrix.py
-    placement-matrix.json: 58 entries; per kind {'dial': 2, 'faders': 12, 'keys': 11, 'knobs': 16, 'rollers': 17}; confidence {'derived': 51, 'verified': 5, 'verified-camera': 2}
+    placement-matrix.json: 135 entries; per kind {'dial': 27, 'faders': 27, 'keys': 27, 'knobs': 27, 'rollers': 27}; confidence {'derived': 51, 'derived-arithmetic': 77, 'verified': 5, 'verified-camera': 2}
     grid 6x4; ref anchors from README: dial@1-1-3, faders@1-1-3, keys@1-3-4, knobs@1-2-3, rollers@1-3-4
-    PASS: schema ok; every rotated footprint keeps >=1 cell on the 6x4 grid; ref entries match the README reference table; all CSV (kind, rel_path) pairs covered; no kind+slot disagreements
+    PASS: schema ok; ...; DS-138: all 5 kinds x 27 connector slots covered, derived-arithmetic entries on their arithmetic cells, deck-map pins exact
 
 ### Derivation method
 
@@ -244,3 +243,35 @@ bottom-right, faders unplugged) confirmed `keys@2-2` and corrected two entries, 
   would put the connector at the inner corner (3,2). Both satisfy the cross-position rule;
   the connector-cell reading matches the knob sweep's "connector (flat base)" table, and
   the camera confirmed keys@2-2 at (0,0) fully on-deck (corrections section above).
+
+## Vertical-orientation mapping, camera-verified (DS-137, 2026-11-28)
+
+While the base was upright (`orientation: "vertical"`, live daemon rev 813516), the
+webcam (`/dev/video1`, raw frame = facing view — the fixed background matches the
+flat-era capture at rotation 0) showed the deck **6 cols x 4 rows landscape** in the
+facing view, with the connected `dial@1-2-3` at facing-view top-left (0,0) and
+`knobs@4-4` at facing-view bottom-left (0,3) — the same cells as their flat matrix
+entries. The webapp draws the logical grid as a 4x6 portrait, so the vertical render
+is the facing view rotated 90 deg CCW, and the camera-correct mapping is
+`(col,row) -> (row, 5-col)` with `rot -> (rot+90) % 360` (was: plain transpose
+`(row,col)` keeping rot, which put `knobs@4-4` at the render's top-right while the
+camera showed it bottom-left). Implemented identically in `tools/placement_solver.py`
+(`map_cell`/`map_rot`) and `clients/preview-web/app.js` (`mapCell`/`mapRot`); tests
+assert the camera anchors (see `ds137-README.md`, `ds137-sidebyside.jpg`, captures
+`ds137-cam-raw*.jpg`, webapp shots `ds137-webapp-live-*.png`).
+
+## Matrix coverage from slot arithmetic (DS-138, 2026-11-28)
+
+`placement-matrix.json` now covers every reportable `(kind, slot)` pair — 5 module
+kinds x the 27 connector slots (the 28 SALON-001 port paths minus the base MCU
+`1-4-4`) = 135 entries — regenerated reproducibly by `tools/gen_placement_matrix.py`
+(stdlib): connector cells derived from `Slot::position()` (`crates/ds-device/src/
+slot.rs`), pinned by `deck-map.svg` (TL (0,0), MT (3,0), TR (5,0), BL (0,3), BM (3,3),
+BR (5,3)), the camera-verified entries and the unanimous swept cells. Swept entries
+(verified / verified-camera / derived) are preserved verbatim; the 77 added entries
+carry `confidence: "derived-arithmetic"` with the rotation family of the same kind at
+the same connector. `validate_matrix.py` accepts the new confidence and checks the
+full coverage + arithmetic cells. Evidence: `ds138-coverage.txt`,
+`ds138-gen-report.txt`, `ds138-README.md`. Both copies
+(`docs/discovery/salon-001/placement-matrix.json`, `clients/preview-web/
+placement-matrix.json`) are kept in sync by the generator.

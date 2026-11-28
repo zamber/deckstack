@@ -22,8 +22,12 @@ with a reason. Three layers exist — hardware (iffy), visual (what we draw), ac
 - Flat base: 6 cols x 4 rows, cell (0,0) top-left as seen by the user facing the deck
   (`docs/tickets/2026-11-28-placement-matrix-salon.md`, Rules).
 - Vertical base **transposes** the logical grid 6x4 → 4x6 with no USB hot-plug
-  (SALON-001 finding 1, `docs/discovery/salon-001/README.md`). The solver maps every
-  matrix candidate `(col,row)` to `(row,col)` on the 4x6 grid and keeps `rot`.
+  (SALON-001 finding 1, `docs/discovery/salon-001/README.md`). The vertical render is
+  the facing view rotated 90° CCW (camera-verified, DS-137 —
+  `docs/discovery/salon-001/ds137-README.md`: on the live vertical deck the webcam
+  showed dial@1-2-3 at facing (0,0) and knobs@4-4 at (0,3), rendered at (0,5)/(3,5)),
+  so the solver maps every matrix candidate `(col,row)` to `(row, FLAT_COLS-1-col)` on
+  the 4x6 grid and shifts `rot` by +90 mod 360.
 - Footprints at rot0 (flat grid, w x h cells): keys 4x3, knobs 2x2, dial 2x2,
   rollers 1x4, faders 2x4 (`docs/tickets/2026-11-28-placement-matrix-salon.md`).
   rot ∈ {0,90,180,270} CCW-positive (the convention of `docs/contracts/placement.md`
@@ -59,14 +63,15 @@ and only needs a matrix entry per seating.
 
 ## Algorithm
 
-1. **Grid**: dims from orientation (6x4 horizontal, 4x6 vertical); vertical
-   transposes every candidate `(col,row) → (row,col)`.
+1. **Grid**: dims from orientation (6x4 horizontal, 4x6 vertical); vertical maps
+   every candidate `(col,row) → (row, 5-col)` and `rot → (rot+90)%360` (DS-137).
 2. **Order**: largest footprint first — keys (4x3 = 12 cells) before faders (8),
    then the 4-cell modules — ties by `(kind, slot)`. This is deterministic and
    shrinks the solution space most aggressively first
    (`docs/tickets/2026-11-28-placement-solver.md`, req 3).
 3. **Candidates per device**: the matrix entry for `<kind>@<slot>`, all listed
-   rotations expanded; vertical transposes the connector cell. Square 2x2 modules (knobs,
+   rotations expanded; vertical maps the connector cell `(col,row)→(row,5-col)` and
+   shifts rot +90. Square 2x2 modules (knobs,
    dial) may rotate in place, so **all 4 rotations** of the entry's 2x2 area are
    candidates (req 3).
 4. **Filter**: drop candidates with 0 cells on the base (overhang rule), then drop
@@ -74,7 +79,7 @@ and only needs a matrix entry per seating.
 5. **Ambiguity resolution** (deterministic total order on the survivors):
    a. *base-orientation bias* — prefer `rot % 180 == 0` when horizontal,
       `rot % 180 == 90` when vertical (rot is measured CCW from the base's long
-      axis; the vertical base is re-anchored by the transpose);
+      axis; the vertical base is re-anchored by the 90° view rotation, DS-137);
    b. *cross-position rule* — prefer the candidate whose **connector cell is
       nearest the deck center**; the connector cell is the module's corner nearest
       the deck center, because the corner indicator sits diagonally across from the
@@ -115,14 +120,16 @@ input → same output (asserted by the tests).
   overlapping / connector taken, determinism and permutation invariance, and that
   the full reference set leaves the grid genuinely full (24/24) when something is
   unplaced (32 footprint cells > 24 — not everything fits, physically true);
-- (b) vertical-orientation transpose cases: grid 4x6, each single-module placement
-  is the `(row,col)` transpose of its horizontal placement;
+- (b) vertical-orientation cases: grid 4x6, the camera-verified DS-137 mapping
+  (`(col,row) → (row,5-col)`, `rot → (rot+90)%360`; live-deck anchors dial@1-2-3 →
+  (0,5), knobs@4-4 → (3,5) asserted against the full matrix) — each vertical
+  candidate set is the image of the horizontal one under that mapping;
 - (c) 2x2 in-place rotation: knobs/dial generate all 4 rotations of a free 2x2
   area; orientation bias picks rot0 horizontal / rot90 vertical;
 - (d) edge cases: overhang (>= 1 cell on base), duplicate slot (connector taken),
   unknown slot, every inline matrix entry placeable alone.
 
-Latest run: `--- 9854 checks, 0 failures ---` / `ALL PLACEMENT SOLVER TESTS PASSED`
+Latest run (DS-137/DS-138): `--- 9984 checks, 0 failures ---` / `ALL PLACEMENT SOLVER TESTS PASSED`
 (includes the full-matrix connector-cell arm added with the DS-124 camera
 corrections).
 

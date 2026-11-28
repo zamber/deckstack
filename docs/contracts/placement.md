@@ -97,11 +97,17 @@ coordinates):
   the two candidate corners; see `topLeftOf` in `clients/preview-web/app.js` for the
   reference decode.
 - `confidence`: `verified` (reference sweep), `verified-camera` (SALON-003 webcam),
-  `derived` (session-relative alignment, best-effort). It is provenance, not a rank.
-- Vertical base: transpose every candidate `(col,row) → (row,col)` onto the 4×6 grid and
-  keep `rot` (`docs/discovery/salon-001/placement-solver.md`; the rotation re-anchor under
-  a physical tilt is session-relative, so solvers prefer `rot % 180 == 90` when vertical
-  and `rot % 180 == 0` when horizontal).
+  `derived` (session-relative alignment, best-effort), `derived-arithmetic` (DS-138:
+  derived from the `Slot::position()` slot arithmetic + the `deck-map.svg` connector
+  pins by `tools/gen_placement_matrix.py`, not swept). It is provenance, not a rank.
+- Vertical base: the 4×6 render is the **facing view rotated 90° CCW** (camera-verified,
+  DS-137: on the live vertical deck the webcam showed `dial@1-2-3` at facing-view
+  (0,0) and `knobs@4-4` at (0,3), which the 4×6 render shows at (0,5) and (3,5)), so map
+  every candidate `(col,row) → (row, 5−col)` (i.e. `(row, FLAT_COLS−1−col)`) onto the
+  4×6 grid and shift `rot` by +90 mod 360 (content appears rotated an extra +90° CCW
+  in the render). Solvers prefer `rot % 180 == 90` when vertical and `rot % 180 == 0`
+  when horizontal (`docs/discovery/salon-001/placement-solver.md`,
+  `docs/discovery/salon-001/ds137-README.md`).
 - Unknown `(kind, slot)` → the module is **unplaced** ("no matrix entry"); overlap is never
   allowed ("connector taken / no fit"); a candidate with 0 cells on the base is invalid
   (overhang rule). One module per connector — a duplicate slot in the input is unplaced,
@@ -223,9 +229,11 @@ function render() {
     const entry = MATRIX[d.kind + "@" + d.slot];               // §4: placement-matrix.json
     if (!entry) { offDeck.push(serial + ": no matrix entry"); continue; }
     const rots = square(d.kind) ? [0, 90, 180, 270] : (entry.rotations || [entry.rot || 0]);
-    // candidates: transpose connector cell if vertical, derive top-left via the
-    // cross-position rule (connector cell = outward corner), drop 0-cells-on-base
-    // and overlaps; rank by orientation bias, connector-nearest-center, (col,row,rot)
+    // candidates: if vertical, map the connector cell (col,row)->(row,5-col) and
+    // shift rot +90 (the 4x6 render is the facing view rotated 90 deg CCW, DS-137);
+    // derive top-left via the cross-position rule (connector cell = outward corner),
+    // drop 0-cells-on-base and overlaps; rank by orientation bias,
+    // connector-nearest-center, (col,row,rot)
     // — connector-nearest-center is measured on the *candidate footprint*: its
     // on-base corner nearest the deck center plays the connector role in the ranking.
     const p = bestCandidate(entry, rots, d, vertical, cols, rows, grid);

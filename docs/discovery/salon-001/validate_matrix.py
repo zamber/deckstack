@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""DS-122 validator for docs/discovery/salon-001/placement-matrix.json (stdlib only).
+"""DS-122/DS-138 validator for docs/discovery/salon-001/placement-matrix.json (stdlib only).
 
 Checks:
   1. schema: every "<kind>@<slot>" entry has integer col/row, exactly one of "rot"
      (0|90|180|270) or "rotations" (non-empty list of those), and confidence in
-     {verified, derived}.
+     {verified, derived, verified-camera, derived-arithmetic} (DS-138).
   2. footprint fit: for every entry and every candidate rotation, the rotated
      footprint (owner-measured rot-0 footprints: keys 4x3, knobs 2x2, dial 2x2,
      rollers 1x4, faders 2x4) placed with the connector cell (col,row) at the module
@@ -16,14 +16,20 @@ Checks:
      with the corner indicator corner named in the README.
   4. coverage + no disagreement: every distinct (module, rel_path) in the sweep CSVs
      (connector-map-labeled.csv, -keys2-, -faders-, -rollers-, and the ref CSV) has
-     exactly one matrix entry, no extra entries, and the entry's rot/rotations equal
-     the absolute rotations re-anchored from each CSV row's session-relative label
-     via the per-kind ref anchor (README: ref slot = rot 0):
+     exactly one matrix entry, and the entry's rot/rotations equal the absolute
+     rotations re-anchored from each CSV row's session-relative label via the
+     per-kind ref anchor (README: ref slot = rot 0):
        knobs   session rot0/rot90/rot180 -> 0/90/180   (ref 1-2-3 = "top-left rot0")
        keys    vertical/rot90cw/rot270   -> 0/90/270   (ref 1-3-4 = "bottom-right, keys vertical")
        faders  upright/rot180/rot270     -> 180/0/90   (ref 1-1-3 = "rot180, right")
        rollers upright/rot90cw/rot270    -> 0/90/270   (ref 1-3-4 = "upright, middle-right")
        dial    REF row                   -> 0
+  5. DS-138 arithmetic coverage: every reportable (kind, slot) pair (5 kinds x the
+     27 connector slots of tools/gen_placement_matrix.py, base MCU 1-4-4 excluded)
+     has exactly one entry; every derived-arithmetic entry sits on the arithmetic
+     connector cell of its slot (Slot::position() decode, deck-map.svg pins);
+     every swept entry's cell is one recorded for its slot and the derived cell is
+     among them.
 
 Run: python3 docs/discovery/salon-001/validate_matrix.py
 """
@@ -34,6 +40,10 @@ import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+TOOLS = os.path.abspath(os.path.join(HERE, "..", "..", "..", "tools"))
+sys.path.insert(0, TOOLS)
+import gen_placement_matrix as gen  # noqa: E402
+
 GRID_COLS, GRID_ROWS = 6, 4
 
 # rot-0 footprints (w x h in cells) and corner-indicator corner at rot 0 (I0) per kind;
@@ -156,8 +166,8 @@ def main():
             rots = []
         if any(r not in (0, 90, 180, 270) for r in rots) or not rots:
             errors.append(f"{key}: bad rotations {rots}")
-        if e.get("confidence") not in ("verified", "derived", "verified-camera"):
-            errors.append(f"{key}: confidence must be verified|derived|verified-camera")
+        if e.get("confidence") not in ("verified", "derived", "verified-camera", "derived-arithmetic"):
+            errors.append(f"{key}: confidence must be verified|derived|verified-camera|derived-arithmetic")
 
     # ---- 2. footprint fit (>=1 cell on the 6x4 grid, overhang allowed) ----
     for key, e in matrix.items():
@@ -214,7 +224,7 @@ def main():
     for key in matrix:
         kind, _, slot = key.partition("@")
         e = matrix.get(key) or {}
-        if (kind, slot) not in pairs and e.get("confidence") != "verified-camera":
+        if (kind, slot) not in pairs and e.get("confidence") not in ("verified-camera", "derived-arithmetic"):
             errors.append(f"coverage: matrix key {key} not observed in any CSV")
     for (kind, slot), rots in sorted(observed.items()):
         key = f"{kind}@{slot}"
@@ -224,6 +234,34 @@ def main():
         got = e.get("rotations", [e.get("rot")])
         if sorted(got) != sorted(rots):
             errors.append(f"disagreement: {key} CSV rows give rotations {sorted(rots)}, matrix has {sorted(got)}")
+
+    # ---- 5. DS-138 arithmetic coverage (tools/gen_placement_matrix.py) ----
+    connector_slots = [s for s in gen.all_slots() if s != gen.BASE_MCU_SLOT]
+    for slot in connector_slots:
+        for kind in gen.KINDS:
+            key = f"{kind}@{slot}"
+            e = matrix.get(key)
+            if e is None:
+                errors.append(f"DS-138 coverage: {key} missing (every reportable kind@slot needs an entry)")
+                continue
+            if e.get("confidence") == "derived-arithmetic":
+                want = gen.CONNECTOR_CELLS[slot]
+                if (e["col"], e["row"]) != want:
+                    errors.append(f"DS-138: {key} derived cell ({e['col']},{e['row']}) != arithmetic cell {want}")
+    # swept entries: their cell must be one recorded for the slot, and the
+    # derived (arithmetic) cell must be among the recorded cells
+    per_slot = {}
+    for key, e in matrix.items():
+        _, _, slot = key.partition("@")
+        if slot in gen.CONNECTOR_CELLS:
+            per_slot.setdefault(slot, set()).add((e.get("col"), e.get("row")))
+    for slot, cells in sorted(per_slot.items()):
+        if gen.CONNECTOR_CELLS[slot] not in cells:
+            errors.append(f"DS-138: slot {slot} arithmetic cell {gen.CONNECTOR_CELLS[slot]} "
+                          f"not among recorded cells {sorted(cells)}")
+    for slot, cell in gen.DECK_MAP_PINS.items():
+        if gen.CONNECTOR_CELLS.get(slot) != cell:
+            errors.append(f"DS-138: deck-map pin {slot} -> {cell}, table has {gen.CONNECTOR_CELLS.get(slot)}")
 
     # ---- report ----
     n = len(matrix)
@@ -242,7 +280,9 @@ def main():
         return 1
     print("PASS: schema ok; every rotated footprint keeps >=1 cell on the 6x4 grid; "
           "ref entries match the README reference table; all CSV (kind, rel_path) pairs covered; "
-          "no kind+slot disagreements")
+          "no kind+slot disagreements; DS-138: all 5 kinds x %d connector slots covered, "
+          "derived-arithmetic entries on their arithmetic cells, deck-map pins exact"
+          % len(connector_slots))
     return 0
 
 

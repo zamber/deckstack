@@ -4,7 +4,11 @@
 (a) all permutations of the 5-module vdev reference set and all subsets,
     asserting no overlaps + every placement matches a matrix candidate +
     unplaced only when justified (no candidate fits / connector taken);
-(b) vertical-orientation transpose cases (6x4 -> 4x6);
+(b) vertical-orientation cases (6x4 -> 4x6): the mapping is the camera-verified
+    DS-137 one — cell (col,row) -> (row, FLAT_COLS-1-col) (the vertical render is
+    the facing view rotated 90 deg CCW; on the live vertical deck /dev/video1
+    showed dial@1-2-3 at facing-view (0,0) and knobs@4-4 at (0,3), rendered at
+    (0,5) and (3,5)) and rot -> (rot+90)%360;
 (c) 2x2 in-place rotation cases (knobs/dial: all 4 rotations of a free 2x2).
 
 Cross-checks crates/ds-vdev/tests/ds112_permutations.rs (28 connectors x 5 kinds
@@ -135,6 +139,22 @@ def test_a_permutations_and_subsets():
 
 
 def test_b_vertical_transpose():
+    # DS-137 camera-verified vertical mapping: the 4x6 render is the facing view
+    # rotated 90 deg CCW, so a flat cell (c,r) maps to (r, FLAT_COLS-1-c) and a
+    # rotation shifts by +90 (CCW-positive). Live-deck camera anchors (base
+    # vertical, /dev/video1 facing view): dial@1-2-3 sat at facing (0,0) ->
+    # render (0,5); knobs@4-4 sat at facing (0,3) -> render (3,5).
+    check(ps.map_cell(0, 0, "vertical") == (0, ps.FLAT_COLS - 1),
+          "(b) map_cell(0,0,vertical) == (0,5) (camera: dial@1-2-3 at facing top-left)")
+    check(ps.map_cell(0, 3, "vertical") == (3, ps.FLAT_COLS - 1),
+          "(b) map_cell(0,3,vertical) == (3,5) (camera: knobs@4-4 at facing bottom-left)")
+    check(ps.map_cell(5, 3, "vertical") == (3, 0),
+          "(b) map_cell(5,3,vertical) == (3,0) (facing bottom-right -> render top-right)")
+    check(ps.map_rot(0, "vertical") == 90 and ps.map_rot(90, "vertical") == 180
+          and ps.map_rot(270, "vertical") == 0,
+          "(b) map_rot shifts +90 mod 360 under vertical")
+    check(ps.map_cell(2, 1, "horizontal") == (2, 1) and ps.map_rot(90, "horizontal") == 90,
+          "(b) horizontal mapping is the identity")
     extra = [("keys", "1-3-4"), ("rollers", "1-3-4"), ("dial", "1-1-3"),
              ("faders", "2-4"), ("keys", "4-2"), ("knobs", "1-4-3"), ("knobs", "1-1-1")]
     for pair in REF_SET + extra:
@@ -144,13 +164,38 @@ def test_b_vertical_transpose():
         check((cols, rows) == (4, 6), "(b) vertical grid is 4x6 (SALON-001 finding 1)")
         check(not rh.get("unplaced") and not rv.get("unplaced"),
               f"(b) {pair} placeable alone in both orientations")
-        check(
-            (rv["col"], rv["row"]) == (rh["row"], rh["col"]),
-            f"(b) {pair}: vertical ({rv['col']},{rv['row']}) is the transpose of horizontal ({rh['col']},{rh['row']})",
-        )
+        # the vertical candidate set is the image of the horizontal one under the
+        # camera-verified mapping: module cell (c,r) -> (r, FLAT_COLS-1-c), rot+90,
+        # so a horizontal candidate (col,row,w,h,rot) maps to the vertical candidate
+        # with top-left (row, FLAT_COLS-1-col-w+1), size (h,w), rot+90
+        hc = ps.candidates_for(ps.REFERENCE_MATRIX, pair[0], pair[1], "horizontal")
+        vc = ps.candidates_for(ps.REFERENCE_MATRIX, pair[0], pair[1], "vertical")
+        want = {(c["row"], ps.FLAT_COLS - 1 - c["col"] - c["w"] + 1,
+                 (c["rot"] + 90) % 360, c["h"], c["w"]) for c in hc}
+        got = {(c["col"], c["row"], c["rot"], c["w"], c["h"]) for c in vc}
+        check(got == want,
+              f"(b) {pair}: vertical candidates are the camera-mapped horizontal ones "
+              f"(got {sorted(got)}, want {sorted(want)})")
+    # end-to-end camera anchors on the live vertical deck (base vertical, rev ~794k,
+    # /dev/video1 facing view: dial@1-2-3 at (0,0), knobs@4-4 at (0,3)) — the full
+    # DS-122/DS-138 matrix entries must camera-map to render cells (0,5) and (3,5)
+    here = os.path.dirname(os.path.abspath(__file__))
+    with open(os.path.join(here, "..", "docs", "discovery", "salon-001", "placement-matrix.json")) as f:
+        full = json.load(f)
+    for kind, slot, want_cc in (("knobs", "4-4", (3, 5)), ("dial", "1-2-3", (0, 5))):
+        if f"{kind}@{slot}" not in full:
+            continue
+        e = full[f"{kind}@{slot}"]
+        check(ps.map_cell(e["col"], e["row"], "vertical") == want_cc,
+              f"(b) camera anchor {kind}@{slot}: flat ({e['col']},{e['row']}) -> vertical {want_cc}")
+        r = ps.solve([dev((kind, slot))], "vertical", matrix=full, connector_semantics=True)[0]
+        check(not r.get("unplaced"), f"(b) camera anchor {kind}@{slot} places vertical (got {r.get('reason')})")
+        cands = ps.candidates_for(full, kind, slot, "vertical", connector_semantics=True)
+        check(any(c["col"] == r["col"] and c["row"] == r["row"] and c["rot"] == r["rotation"] for c in cands),
+              f"(b) camera anchor {kind}@{slot} vertical placement is a matrix candidate")
     res, occupied = assert_invariants(REF_SET, "vertical", "(b) full reference set vertical")
-    print(f"PASS (b) vertical transpose: {len(REF_SET) + len(extra)} single-module cases + full reference set "
-          f"({len(occupied)}/24 cells occupied), all invariants hold")
+    print(f"PASS (b) vertical mapping (camera-verified DS-137): {len(REF_SET) + len(extra)} single-module cases "
+          f"+ full reference set ({len(occupied)}/24 cells occupied), all invariants hold")
 
 
 def test_c_2x2_in_place_rotation():
@@ -161,8 +206,9 @@ def test_c_2x2_in_place_rotation():
     check((r["col"], r["row"], r["rotation"]) == (0, 0, 0),
           f"(c) knobs horizontal picks (0,0,rot0) by orientation bias + tie-break (got {r})")
     rv = solve_pairs([("knobs", "1-2-3")], "vertical")[0]
-    check(rv["rotation"] == 90 and (rv["col"], rv["row"]) == (0, 0),
-          f"(c) knobs vertical picks rot90 in place (got rot{rv['rotation']} at {rv['col']},{rv['row']})")
+    check(rv["rotation"] == 90 and (rv["col"], rv["row"]) == (0, ps.FLAT_COLS - 2),
+          f"(c) knobs vertical picks rot90 in place at (0,{ps.FLAT_COLS - 2}) (camera-mapped cell of (0,0) is (0,5)) "
+          f"(got rot{rv['rotation']} at {rv['col']},{rv['row']})")
     rd = solve_pairs([("dial", "1-3-4")], "horizontal")[0]
     check((rd["col"], rd["row"], rd["rotation"]) == (4, 2, 0),
           f"(c) dial picks (4,2,rot0) (got {rd['col']},{rd['row']},rot{rd['rotation']})")
