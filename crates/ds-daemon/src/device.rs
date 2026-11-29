@@ -1469,6 +1469,8 @@ fn apply_placement(
         };
         specs.push((serial.clone(), kind.to_string(), slot.to_string()));
     }
+    // DS-157: deterministic solver input regardless of HashMap iteration order
+    specs.sort();
     let views: Vec<ds_device::placement::DeviceView> = specs
         .iter()
         .map(|(serial, kind, slot)| ds_device::placement::DeviceView {
@@ -1657,7 +1659,7 @@ mod tests {
             path: std::ffi::CString::new("3-2.1.4.3:1.0").unwrap(),
             serial: Some(serial.to_string()),
             product_string: None,
-            slot: slot.and_then(|s| Slot::parse(s)),
+            slot: slot.and_then(Slot::parse),
             module_id: ModuleId {
                 kind,
                 serial: serial.to_string(),
@@ -1684,9 +1686,9 @@ mod tests {
         );
         // reseat to another connector: same serial, new slot -> change
         let reseated = hid_info(ModuleKind::Knobs, "MHKN", Some("3-4"));
-        assert_ne!(hid_deck_set(&[base.clone(), reseated]), recorded);
+        assert_ne!(hid_deck_set(&[base.clone(), reseated.clone()]), recorded);
         // unplug: knobs gone -> change
-        assert_ne!(hid_deck_set(&[base.clone()]), recorded);
+        assert_ne!(hid_deck_set(std::slice::from_ref(&base)), recorded);
         // everything unplugged -> change
         assert_ne!(hid_deck_set(&[]), recorded);
         // a module without a port path is tracked by its serial alone
@@ -2059,7 +2061,7 @@ mod tests {
                 .filter(|(m, raw)| m.kind == ModuleKind::Keys && raw[1] == 0x35)
                 .collect();
             assert!(
-                chunks.len() >= 1,
+                !chunks.is_empty(),
                 "the encoded panel JPEG is chunked as 0x35"
             );
             let mut reassembled = Vec::new();

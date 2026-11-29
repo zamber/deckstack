@@ -813,7 +813,7 @@ mod tests {
             device: None,
             data_dir,
         };
-        let code = supervise(|| Err(io::Error::new(io::ErrorKind::Other, "boom")), ctx);
+        let code = supervise(|| Err(io::Error::other("boom")), ctx);
         assert_eq!(code, CRASH_EXIT_CODE);
     }
 

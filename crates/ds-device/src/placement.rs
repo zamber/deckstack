@@ -421,6 +421,7 @@ pub fn solve_deck<'a>(devices: &[DeviceView<'a>], orientation: Orientation) -> V
         fb.cmp(&fa)
             .then(devices[a].kind.cmp(devices[b].kind))
             .then(devices[a].slot.cmp(devices[b].slot))
+            .then(devices[a].serial.cmp(devices[b].serial))
     });
 
     // greedy pass
@@ -915,5 +916,37 @@ mod tests {
                 .collect()
         }
         assert_eq!(to_map(&r1), to_map(&r3));
+    }
+
+    #[test]
+    fn deterministic_duplicate_slot_tie_break_by_serial() {
+        // DS-157: two modules claiming the same connector (replug flap) tie on
+        // footprint+kind+slot; the serial tie-break must make the outcome independent
+        // of input order (HashMap iteration at the daemon call site).
+        let devs = vec![
+            dev("bbb", "knobs", "1-2-3"),
+            dev("aaa", "knobs", "1-2-3"),
+            dev("k", "keys", "2-3"),
+        ];
+        let mut rev = devs.clone();
+        rev.reverse();
+        let a = solve_deck(&devs, Horizontal);
+        let b = solve_deck(&rev, Horizontal);
+        fn to_map<'x>(rs: &[Solved<'x>]) -> HashMap<&'x str, String> {
+            rs.iter()
+                .map(|s| {
+                    let v = match s.placement {
+                        Some(p) => format!("{},{},{}", p.col, p.row, p.rot),
+                        None => format!("null:{}", s.reason.clone().unwrap_or_default()),
+                    };
+                    (s.serial, v)
+                })
+                .collect()
+        }
+        assert_eq!(to_map(&a), to_map(&b));
+        // matches the python golden solver: keys@2-3 occupies the cells that all
+        // knobs@1-2-3 candidates need, so only keys is placed
+        let placed = a.iter().filter(|s| s.placement.is_some()).count();
+        assert_eq!(placed, 1);
     }
 }

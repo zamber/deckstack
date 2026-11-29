@@ -798,7 +798,6 @@ mod tests {
 
     impl TestConn {
         fn connect(sock: &std::path::Path, token: &str) -> Self {
-            use std::io::{BufRead, Write};
             let stream = std::os::unix::net::UnixStream::connect(sock).unwrap();
             stream
                 .set_read_timeout(Some(std::time::Duration::from_secs(10)))

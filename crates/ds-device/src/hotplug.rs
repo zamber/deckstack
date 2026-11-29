@@ -450,16 +450,6 @@ mod tests {
         fn push_event(&self, e: Result<DeviceEvent>) {
             self.events.lock().unwrap().push_back(e);
         }
-
-        fn sent_to(&self, kind: ModuleKind) -> Vec<Vec<u8>> {
-            self.sent
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|(m, _)| m.kind == kind)
-                .map(|(_, b)| b.clone())
-                .collect()
-        }
     }
 
     /// A firmware feature answer shaped like the hardware/vdev one (`mh-protocol`

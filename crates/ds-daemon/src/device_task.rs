@@ -1157,10 +1157,6 @@ mod tests {
                 .map(|(_, b)| b.clone())
                 .collect()
         }
-
-        fn send_count(&self) -> usize {
-            self.sent.lock().unwrap().len()
-        }
     }
 
     fn clone_err(e: &Error) -> Error {
@@ -1732,7 +1728,7 @@ mod tests {
             path: std::ffi::CString::new("/dev/bus/usb/003/035").unwrap(),
             serial: Some(serial.to_string()),
             product_string: None,
-            slot: slot.and_then(|s| ds_device::slot::Slot::parse(s)),
+            slot: slot.and_then(ds_device::slot::Slot::parse),
             module_id: ModuleId {
                 kind,
                 serial: serial.to_string(),

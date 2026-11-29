@@ -329,7 +329,7 @@ fn vdev_boot_solves_placement_into_devices_entries() {
             assert_eq!(p["grid"], grid, "{serial}");
             assert_eq!(p["base"], json!("horizontal"), "{serial}");
             let rot = p["rot"].as_i64().expect("rot is an int");
-            assert!(rot >= 0 && rot < 360 && rot % 90 == 0, "rot {rot}");
+            assert!((0..360).contains(&rot) && rot % 90 == 0, "rot {rot}");
         }
     }
 

@@ -202,6 +202,6 @@ mod tests {
     fn key_index_over_14_produces_no_sendable_reports() {
         // ds_protocol::key_image refuses index >= 15; the raw builder is only called with
         // valid indices (FrameTarget::Key holds 0..=14 by construction/parse)
-        assert!(reports(FrameTarget::Key(14), b"x", REPORT_LEN).len() >= 1);
+        assert!(!reports(FrameTarget::Key(14), b"x", REPORT_LEN).is_empty());
     }
 }

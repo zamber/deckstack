@@ -36,6 +36,7 @@ echo "-- conditional: cargo workspace (runs when Cargo.toml exists)"
 if [ -f Cargo.toml ]; then
   if cargo fmt --check >/dev/null 2>&1; then pass "cargo fmt --check"; else bad "cargo fmt --check"; cargo fmt --check 2>&1 | head -n 20 | sed 's/^/    /'; fi
   if cargo clippy --workspace -- -D warnings >/dev/null 2>&1; then pass "cargo clippy --workspace -- -D warnings"; else bad "cargo clippy --workspace -- -D warnings"; cargo clippy --workspace -- -D warnings 2>&1 | tail -n 20 | sed 's/^/    /'; fi
+  if cargo clippy --workspace --all-targets -- -D warnings >/dev/null 2>&1; then pass "cargo clippy --workspace --all-targets -- -D warnings (DS-155)"; else bad "cargo clippy --workspace --all-targets -- -D warnings (DS-155)"; cargo clippy --workspace --all-targets -- -D warnings 2>&1 | tail -n 20 | sed 's/^/    /'; fi
   if cargo test --workspace >/dev/null 2>&1; then pass "cargo test --workspace"; else bad "cargo test --workspace"; cargo test --workspace 2>&1 | tail -n 20 | sed 's/^/    /'; fi
 else
   echo "SKIP  no Cargo.toml in this tree"
