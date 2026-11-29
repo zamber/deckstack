@@ -316,10 +316,13 @@ class PreviewWebConformance(unittest.TestCase):
             self.assertTrue(len(body) > 100, "%s served empty" % f)
         # app.js must reference what it consumes: the WS-only transport — the daemon's
         # /preview/ws sends hello + snapshot (state and action-metadata, see test_040) —
-        # plus the same-origin placement matrix (DS-122).
+        # plus the daemon-provided placement (DS-149; the embedded matrix was deleted by
+        # DS-158, and the too-old-daemon overlay is the expected old-daemon behavior).
         _, _, appjs = srv.get("/app.js")
         self.assertIn("/preview/ws", appjs)
-        self.assertIn("placement-matrix.json", appjs)
+        self.assertIn("deck/device/", appjs)
+        self.assertIn("daemon too old", appjs)
+        self.assertNotIn("placement-matrix.json", appjs)
 
     # -- 020 /preview/api/state shape --------------------------------------------
 
