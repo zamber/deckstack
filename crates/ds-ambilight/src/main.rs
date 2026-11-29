@@ -2,7 +2,7 @@
 //!
 //! Usage:
 //!   ds-ambilight [--socket PATH] [--preview-port N] [--token-file PATH]
-//!                [--config PATH] [--once] [--duration SECS] [--dump-config]
+//!                [--config PATH] [--once] [--duration SECS] [--dump-config] [--resolve]
 //!
 //! Defaults: socket = the daemon socket next to the data dir
 //! (`$XDG_RUNTIME_DIR/deckstack/daemon.sock`), preview port = `<data-dir>/http.port`,
@@ -32,6 +32,7 @@ struct Args {
     once: bool,
     duration: Option<f64>,
     dump_config: bool,
+    resolve: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -42,6 +43,7 @@ fn parse_args() -> Result<Args, String> {
     let mut once = false;
     let mut duration = None;
     let mut dump_config = false;
+    let mut resolve = false;
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
         let mut take = |name: &str| -> Result<String, String> {
@@ -59,6 +61,7 @@ fn parse_args() -> Result<Args, String> {
                 duration = Some(take("--duration")?.parse().map_err(|_| "bad seconds")?)
             }
             "--dump-config" => dump_config = true,
+            "--resolve" => resolve = true,
             "-h" | "--help" => return Err(usage()),
             other => return Err(format!("unknown argument {other:?}\n{}", usage())),
         }
@@ -76,6 +79,7 @@ fn parse_args() -> Result<Args, String> {
         once,
         duration,
         dump_config,
+        resolve,
     })
 }
 
@@ -106,6 +110,37 @@ async fn main() {
     };
     if args.dump_config {
         println!("{}", serde_json::to_string_pretty(&cfg).unwrap());
+        return;
+    }
+    if args.resolve {
+        // DS-159: resolve every selector against the live placement once and print
+        let pc = match ds_ambilight::PlacementClient::start(&args.socket, &args.token_file) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("ds-ambilight: {e}");
+                std::process::exit(6);
+            }
+        };
+        let (_, map) = pc.current();
+        let out: Vec<serde_json::Value> = cfg
+            .assignments
+            .iter()
+            .enumerate()
+            .map(|(i, r)| match &r.selector {
+                Some(sel) => match ds_ambilight::selector::resolve(sel, &map) {
+                    Ok(ts) => serde_json::json!({
+                        "assignment": i, "selector": sel, "resolved": true,
+                        "targets": ts.iter().map(|t| serde_json::json!({
+                            "serial": t.serial, "kind": t.kind.name(), "index": t.index,
+                            "path": t.path, "cell": [t.cell.0, t.cell.1],
+                        })).collect::<Vec<_>>(),
+                    }),
+                    Err(e) => serde_json::json!({"assignment": i, "selector": sel, "resolved": false, "error": e}),
+                },
+                None => serde_json::json!({"assignment": i, "controls": r.controls, "resolved": true}),
+            })
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&out).unwrap());
         return;
     }
     if cfg.preview_port.is_none() {

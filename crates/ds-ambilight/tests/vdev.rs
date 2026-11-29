@@ -1,54 +1,167 @@
-//! Integration test against the running vdev demo daemon (DS-151):
+//! DS-159 integration tests: boot a **private** ds-vdev + the real `ds-daemon
+//! --preview` on a temp dir, then drive the placement lifecycle through the vdev ctl
+//! (`move`, `orientation`, `replug`) and assert the ambilight selectors re-resolve
+//! live and the LED/backlight writes follow the new placement.
 //!
-//!   socket  /tmp/ds121-demo/daemon.sock   (env DS_AMBILIGHT_TEST_SOCKET)
-//!   port    <socket dir>/http.port        (39955 for the demo)
-//!   token   <socket dir>/token
-//!
-//! Skips (passes trivially) when the daemon is not reachable, so `cargo test
-//! --workspace` stays green in CI without a vdev.
-//!
-//! What it does: push a synthetic PNG frame to the vdev over the stream socket,
-//! run one ambilight pipeline tick (screen-frames source via /preview/ws), drain the
-//! writer, and assert the LED/backlight state paths changed to match the frame —
-//! then push a different frame and assert the change again. LED values present
-//! before the test are restored at the end.
+//! Skips cleanly when the `ds-daemon` binary is not built next to the workspace
+//! target dir, so `cargo test --workspace` stays green in CI.
 
+use ds_ambilight::selector::{Order, SelKind, Selector};
 use ds_ambilight::{Brightness, Config, Pipeline, Region, RegionMode, SourceKind};
 use ds_ipc::frames::limits::MAX_PAYLOAD_BYTES;
-use ds_ipc::frames::{Frame, FrameFormat, FrameMeta, DSCTL_MAGIC};
+use ds_ipc::frames::{write_frame, Frame, FrameFormat, FrameMeta, DSCTL_MAGIC};
+use ds_vdev::{HubConfig, VdevServer};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-fn vdev_dir() -> Option<PathBuf> {
-    let sock = std::env::var("DS_AMBILIGHT_TEST_SOCKET")
-        .unwrap_or_else(|_| "/tmp/ds121-demo/daemon.sock".to_string());
-    let sock = PathBuf::from(sock);
-    if !sock.exists() {
-        return None;
+fn daemon_bin() -> Option<PathBuf> {
+    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/debug/ds-daemon")
+        .canonicalize()
+        .ok()?;
+    if p.exists() {
+        Some(p)
+    } else {
+        None
     }
-    let dir = sock.parent().unwrap().to_path_buf();
-    if !dir.join("http.port").exists() || !dir.join("token").exists() {
-        return None;
-    }
-    Some(dir)
 }
 
-fn connect_client(dir: &Path) -> Option<ds_client::Client> {
-    let mut c = ds_client::Client::connect(&dir.join("daemon.sock")).ok()?;
-    c.hello("ds-ambilight-test").ok()?;
-    c.authenticate_token_file(Some(&dir.join("token"))).ok()?;
-    Some(c)
+struct DaemonChild {
+    child: Child,
+    data_dir: PathBuf,
+    stderr_log: PathBuf,
 }
 
-fn preview_port(dir: &Path) -> u16 {
-    std::fs::read_to_string(dir.join("http.port"))
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap()
+impl DaemonChild {
+    fn start(data_dir: &Path, device: &str) -> Self {
+        std::fs::create_dir_all(data_dir).unwrap();
+        let stderr_log = data_dir.join("daemon.stderr.log");
+        let stderr = std::fs::File::create(&stderr_log).unwrap();
+        let child = Command::new(daemon_bin().expect("checked by caller"))
+            .args([
+                "run",
+                "--device",
+                device,
+                "--data-dir",
+                &data_dir.display().to_string(),
+                "--preview",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(stderr))
+            .spawn()
+            .expect("spawn ds-daemon");
+        Self {
+            child,
+            data_dir: data_dir.to_path_buf(),
+            stderr_log,
+        }
+    }
+
+    fn wait_ready(&mut self, timeout: Duration) {
+        let start = Instant::now();
+        while start.elapsed() < timeout {
+            if UnixStream::connect(self.data_dir.join("daemon.sock")).is_ok()
+                && self.data_dir.join("http.port").exists()
+            {
+                return;
+            }
+            if let Some(status) = self.child.try_wait().unwrap() {
+                panic!(
+                    "ds-daemon exited early with {status}; stderr:\n{}",
+                    std::fs::read_to_string(&self.stderr_log).unwrap_or_default()
+                );
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        panic!(
+            "ds-daemon not ready within {timeout:?}; stderr:\n{}",
+            std::fs::read_to_string(&self.stderr_log).unwrap_or_default()
+        );
+    }
+
+    fn stop(&mut self) {
+        if self.child.try_wait().unwrap().is_some() {
+            return;
+        }
+        let pid = self.child.id();
+        let _ = Command::new("kill")
+            .args(["-TERM", &pid.to_string()])
+            .status();
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(10) {
+            if self.child.try_wait().unwrap().is_some() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let _ = self.child.kill();
+    }
+}
+
+impl Drop for DaemonChild {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Boot a private vdev + daemon pair on a temp dir.
+struct Stack {
+    _tmp: tempfile::TempDir,
+    vdev_sock: PathBuf,
+    _vdev: VdevServer,
+    daemon: DaemonChild,
+}
+
+impl Stack {
+    fn start() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let vdev_sock = tmp.path().join("vdev.sock");
+        let vdev = VdevServer::start(&vdev_sock, HubConfig::default()).unwrap();
+        let data_dir = tmp.path().join("data");
+        let mut daemon = DaemonChild::start(&data_dir, &format!("virtual:{}", vdev_sock.display()));
+        daemon.wait_ready(Duration::from_secs(15));
+        Self {
+            _tmp: tmp,
+            vdev_sock,
+            _vdev: vdev,
+            daemon,
+        }
+    }
+
+    fn dir(&self) -> PathBuf {
+        self.daemon.data_dir.clone()
+    }
+
+    fn port(&self) -> u16 {
+        std::fs::read_to_string(self.dir().join("http.port"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    }
+}
+
+fn connect_client(dir: &Path) -> ds_client::Client {
+    let mut c = ds_client::Client::connect(&dir.join("daemon.sock")).expect("connect");
+    c.hello("ds-ambilight-itest").expect("hello");
+    c.authenticate_token_file(Some(&dir.join("token")))
+        .expect("auth");
+    c
+}
+
+fn get_value(c: &mut ds_client::Client, path: &str) -> Option<Value> {
+    c.get(path, None)
+        .ok()
+        .and_then(|r| r.get("result").and_then(|res| res.get("value")).cloned())
+}
+
+fn get_devices(c: &mut ds_client::Client) -> Value {
+    get_value(c, "/devices").expect("get /devices")
 }
 
 fn solid_png(w: u32, h: u32, left: [u8; 3], right: [u8; 3]) -> Vec<u8> {
@@ -83,7 +196,6 @@ fn push_stream_frame(
     s.write_all(open.to_string().as_bytes())
         .map_err(|e| e.to_string())?;
     s.write_all(b"\n").map_err(|e| e.to_string())?;
-    // wait for the stream-credit grant
     loop {
         let mut magic = [0u8; 6];
         reader.read_exact(&mut magic).map_err(|e| e.to_string())?;
@@ -120,8 +232,7 @@ fn push_stream_frame(
         max_payload_bytes: MAX_PAYLOAD_BYTES as u32,
     };
     let frame = Frame::new(meta, png);
-    ds_ipc::frames::write_frame(&mut s, &frame).map_err(|e| e.message)?;
-    // wait for stream-ack of this seq
+    write_frame(&mut s, &frame).map_err(|e| e.message)?;
     loop {
         let mut magic = [0u8; 6];
         reader.read_exact(&mut magic).map_err(|e| e.to_string())?;
@@ -135,18 +246,6 @@ fn push_stream_frame(
             return Err(format!("frame refused: {msg}"));
         }
     }
-}
-
-fn get_value(c: &mut ds_client::Client, path: &str) -> Option<Value> {
-    // the get reply nests the value under "result" (docs/contracts/ipc.md)
-    c.get(path, None)
-        .ok()
-        .and_then(|r| r.get("result").and_then(|res| res.get("value")).cloned())
-}
-
-fn set_value(c: &mut ds_client::Client, path: &str, value: Value) {
-    c.set(json!([{"op": "set", "path": path, "value": value}]), None)
-        .unwrap();
 }
 
 fn color_of(v: &Value) -> Option<(u8, u8, u8)> {
@@ -164,31 +263,60 @@ fn close(a: (u8, u8, u8), b: (u8, u8, u8), tol: u8) -> bool {
     a.0.abs_diff(b.0) <= tol && a.1.abs_diff(b.1) <= tol && a.2.abs_diff(b.2) <= tol
 }
 
+fn selector(kind: SelKind, slot: Option<&str>, order: Option<Order>) -> Selector {
+    Selector {
+        kind,
+        slot: slot.map(str::to_string),
+        order,
+        palette: None,
+        source_region: None,
+    }
+}
+
+/// The test config: base LED from the whole panel (dominant), a 3-band across the
+/// knob ring ordered by grid x, and the keys screen backlights pinned to slot 2-3.
 fn test_config(port: u16) -> Config {
     let cfg = Config {
         source: SourceKind::ScreenFrames,
         preview_port: Some(port),
         poll_hz: 10.0,
         targets: vec!["keys".into()],
-        regions: vec![
+        assignments: vec![
             Region {
                 frame: "keys".into(),
                 rect: [0.0, 0.0, 1.0, 1.0],
                 mode: RegionMode::Dominant,
                 columns: 1,
                 brightness: Brightness::Luminance,
-                controls: vec!["/controls/base/led".into()],
+                controls: vec![],
+                selector: Some(selector(SelKind::Base, None, None)),
             },
             Region {
                 frame: "keys".into(),
                 rect: [0.0, 0.0, 1.0, 1.0],
                 mode: RegionMode::Band,
-                columns: 2,
+                columns: 5,
                 brightness: Brightness::Peak,
-                controls: vec![
-                    "/controls/knobs/0/led".into(),
-                    "/controls/knobs/1/led".into(),
-                ],
+                controls: vec![],
+                selector: Some(selector(SelKind::Faders, None, Some(Order::ByGridX))),
+            },
+            Region {
+                frame: "keys".into(),
+                rect: [0.0, 0.0, 1.0, 1.0],
+                mode: RegionMode::Average,
+                columns: 1,
+                brightness: Brightness::Luminance,
+                controls: vec![],
+                selector: Some(selector(SelKind::Keys, Some("2-3"), None)),
+            },
+            Region {
+                frame: "keys".into(),
+                rect: [0.0, 0.0, 1.0, 1.0],
+                mode: RegionMode::Band,
+                columns: 3,
+                brightness: Brightness::Peak,
+                controls: vec![],
+                selector: Some(selector(SelKind::Knobs, None, None)),
             },
         ],
         smoothing_alpha: 0.35,
@@ -196,122 +324,393 @@ fn test_config(port: u16) -> Config {
         change_threshold: 8,
         min_led_brightness: 4,
         min_screen_brightness: 18,
-        screen_backlight_paths: vec![
-            "/controls/keys/0/brightness".into(),
-            "/controls/dial/brightness".into(),
-        ],
+        screen_backlight_paths: vec![],
         writer_hz: 20.0,
-        max_sets_per_frame: 8,
+        max_sets_per_frame: 24,
         camera: Default::default(),
     };
     cfg.validate().unwrap();
     cfg
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn ambilight_drives_led_state_from_vdev_frames() {
-    let Some(dir) = vdev_dir() else {
-        eprintln!("skip: no vdev demo daemon at /tmp/ds121-demo (set DS_AMBILIGHT_TEST_SOCKET)");
-        return;
-    };
-    let Some(mut probe) = connect_client(&dir) else {
-        eprintln!("skip: vdev daemon not reachable");
-        return;
-    };
-    let port = preview_port(&dir);
-    // save + restore the LED/backlight values we touch
-    let paths = [
-        "/controls/base/led",
-        "/controls/knobs/0/led",
-        "/controls/knobs/1/led",
-        "/controls/keys/0/brightness",
-        "/controls/dial/brightness",
-    ];
-    let saved: Vec<Option<Value>> = paths.iter().map(|p| get_value(&mut probe, p)).collect();
-
-    let result = run(&dir, port).await;
-
-    // restore
-    for (p, v) in paths.iter().zip(saved.iter()) {
-        if let Some(v) = v {
-            set_value(&mut probe, p, v.clone());
+/// Wait until `pipeline.placement_version()` exceeds `min` (a pooled resync landed).
+fn wait_version(pipeline: &Pipeline, min: u64, timeout: Duration) -> u64 {
+    let start = Instant::now();
+    while start.elapsed() < timeout {
+        let v = pipeline.placement_version();
+        if v > min {
+            return v;
         }
+        std::thread::sleep(Duration::from_millis(50));
     }
-    result.unwrap();
+    panic!("placement version did not exceed {min} within {timeout:?}");
 }
 
-async fn run(dir: &Path, port: u16) -> Result<(), String> {
-    // 1) push a solid warm frame (left=right=warm red) to the vdev panel
-    let warm: [u8; 3] = [200, 60, 40];
-    let png = solid_png(480, 272, warm, warm);
-    push_stream_frame(dir, "keys", &png, 480, 272, 9001)?;
-
-    let cfg = test_config(port);
-    let mut pipeline = Pipeline::new(cfg, &dir.join("daemon.sock"), &dir.join("token"))?;
-    let plan = pipeline.tick_once().await?;
-    if plan.leds.len() != 3 {
-        return Err(format!(
-            "expected 3 led offers (base + 2 bands), got {:?}",
-            plan.leds
-        ));
+/// Wait until the pipeline's live placement map satisfies `pred` (the boot-time solve
+/// may already be in the initial snapshot, so poll the map — not just the version).
+fn wait_map(
+    pipeline: &Pipeline,
+    timeout: Duration,
+    pred: impl Fn(&ds_ambilight::PlacementMap) -> bool,
+) {
+    let start = Instant::now();
+    while start.elapsed() < timeout {
+        if pred(&pipeline.placement_map()) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
+    panic!("placement map condition not met within {timeout:?}");
+}
+
+/// Wait until `get /devices` satisfies `pred`.
+fn wait_devices(
+    c: &mut ds_client::Client,
+    timeout: Duration,
+    pred: impl Fn(&Value) -> bool,
+) -> Value {
+    let start = Instant::now();
+    while start.elapsed() < timeout {
+        let d = get_devices(c);
+        if pred(&d) {
+            return d;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("condition on /devices not met within {timeout:?}");
+}
+
+fn serial_of(devs: &Value, kind: &str) -> String {
+    devs.as_object()
+        .unwrap()
+        .iter()
+        .find(|(_, d)| d["kind"].as_str() == Some(kind))
+        .map(|(s, _)| s.clone())
+        .unwrap_or_else(|| panic!("no {kind} in /devices"))
+}
+
+async fn tick_and_drain(pipeline: &mut Pipeline) -> (usize, usize) {
+    let plan = pipeline.tick_once().await.expect("tick");
+    let leds = plan.leds.len() + plan.backlights.len();
     let w = pipeline.writer();
     let n = tokio::task::spawn_blocking(move || w.drain_once())
         .await
-        .map_err(|e| e.to_string())??;
-    if n < 3 {
-        return Err(format!("expected >= 3 set ops, got {n}"));
-    }
+        .expect("join")
+        .expect("drain");
+    (n, leds)
+}
 
-    // 2) assert the state paths now carry the frame colour
-    let mut c = connect_client(dir).ok_or("reconnect failed")?;
-    let base = get_value(&mut c, "/controls/base/led").ok_or("no base/led")?;
-    let base_rgb = color_of(&base).ok_or("base/led has no color")?;
-    if !close(base_rgb, (warm[0], warm[1], warm[2]), 24) {
-        return Err(format!(
-            "base led {base_rgb:?} should match the warm frame {warm:?} (value {base})"
-        ));
-    }
-    let bri = base["brightness"].as_u64().ok_or("no brightness")?;
-    if !(15..=100).contains(&bri) {
-        return Err(format!("brightness {bri} out of 15..100"));
-    }
-    for p in ["/controls/knobs/0/led", "/controls/knobs/1/led"] {
-        let v = get_value(&mut c, p).ok_or_else(|| format!("no {p}"))?;
-        let rgb = color_of(&v).ok_or("no color")?;
-        if !close(rgb, (warm[0], warm[1], warm[2]), 24) {
-            return Err(format!("{p} {rgb:?} vs warm {warm:?}"));
+/// Tick+drain until the offered plan carries at least `min_offers` targets (the
+/// /preview/ws frame op only serves a frame after the daemon's writer SENT it to the
+/// device, so the first tick after a push can legitimately see no frame yet).
+async fn tick_until_offers(pipeline: &mut Pipeline, min_offers: usize) -> (usize, usize) {
+    let mut last = (0, 0);
+    for _attempt in 0..12 {
+        last = tick_and_drain(pipeline).await;
+        if last.1 >= min_offers {
+            return last;
         }
-    }
-    let kbl = get_value(&mut c, "/controls/keys/0/brightness").ok_or("no keys backlight")?;
-    if !kbl.as_u64().is_some_and(|v| (15..=100).contains(&v)) {
-        return Err(format!("keys brightness {kbl} out of range"));
-    }
-
-    // 3) push a split frame (left red / right blue) and tick again: the band must split.
-    // The daemon records last_frame when the writer has SENT it to the device, so
-    // retry briefly until the new frame is visible.
-    let png2 = solid_png(480, 272, [220, 30, 30], [30, 30, 220]);
-    push_stream_frame(dir, "keys", &png2, 480, 272, 9002)?;
-    let mut last_err = String::new();
-    for attempt in 0..10 {
-        let cfg2 = test_config(port);
-        let mut pipeline2 = Pipeline::new(cfg2, &dir.join("daemon.sock"), &dir.join("token"))?;
-        pipeline2.tick_once().await?;
-        let w2 = pipeline2.writer();
-        tokio::task::spawn_blocking(move || w2.drain_once())
-            .await
-            .map_err(|e| e.to_string())??;
-        let mut c2 = connect_client(dir).ok_or("reconnect failed")?;
-        let k0 = color_of(&get_value(&mut c2, "/controls/knobs/0/led").ok_or("no knob0")?)
-            .ok_or("no color")?;
-        let k1 = color_of(&get_value(&mut c2, "/controls/knobs/1/led").ok_or("no knob1")?)
-            .ok_or("no color")?;
-        if k0.0 > 150 && k0.2 < 90 && k1.2 > 150 && k1.0 < 90 {
-            return Ok(());
-        }
-        last_err = format!("attempt {attempt}: left {k0:?} right {k1:?}");
         tokio::time::sleep(Duration::from_millis(300)).await;
     }
-    Err(format!("band did not split after retries: {last_err}"))
+    last
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn selectors_resolve_and_drive_leds_end_to_end() {
+    let Some(_bin) = daemon_bin() else {
+        eprintln!("skip: target/debug/ds-daemon not built");
+        return;
+    };
+    let stack = Stack::start();
+    let dir = stack.dir();
+    let port = stack.port();
+
+    // push a solid warm frame to the panel so /preview/ws frame has something
+    let warm: (u8, u8, u8) = (200, 60, 40);
+    push_stream_frame(
+        &dir,
+        "keys",
+        &solid_png(480, 272, [warm.0, warm.1, warm.2], [warm.0, warm.1, warm.2]),
+        480,
+        272,
+        9001,
+    )
+    .unwrap();
+
+    let cfg = test_config(port);
+    let mut pipeline = Pipeline::new(cfg, &dir.join("daemon.sock"), &dir.join("token")).unwrap();
+
+    // placement is solved by the daemon shortly after boot; wait for the faders
+    // placement to land (placement event -> pooled resync -> version bump), then
+    // tick so the pipeline re-resolves the selectors
+    wait_map(&pipeline, Duration::from_secs(6), |m| {
+        m.devices
+            .values()
+            .any(|d| d.kind == "faders" && d.placement.is_some())
+    });
+    let (n, offers) = tick_until_offers(&mut pipeline, 6).await;
+    assert!(
+        offers >= 6,
+        "expected >= 6 led offers once the frame is served, got {offers}"
+    );
+    let paths = pipeline.resolved_paths();
+
+    // base -> /controls/base/led; faders (placed at (4,0) rot 180, ordered by grid x)
+    // -> faders/4..0 (rot 180 mirrors the local row); keys pinned at 2-3 -> 15 paths;
+    // knobs unplaced in the reference seating -> unresolved
+    assert_eq!(
+        paths[0].as_ref().unwrap().as_slice(),
+        ["/controls/base/led"]
+    );
+    let faders: Vec<&str> = paths[1]
+        .as_ref()
+        .unwrap()
+        .iter()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        faders,
+        vec![
+            "/controls/faders/4/led",
+            "/controls/faders/3/led",
+            "/controls/faders/2/led",
+            "/controls/faders/1/led",
+            "/controls/faders/0/led"
+        ],
+        "by_grid_x with rot 180 orders leftmost grid cell first"
+    );
+    assert_eq!(
+        paths[2].as_ref().unwrap().len(),
+        15,
+        "keys selector -> 15 brightness paths"
+    );
+    assert!(
+        paths[3].is_none(),
+        "knobs unplaced in the reference seating -> unresolved"
+    );
+
+    assert!(n >= 6, "base + 5 fader leds written, got {n}");
+
+    let mut c = connect_client(&dir);
+    let base = get_value(&mut c, "/controls/base/led").expect("base/led written");
+    let rgb = color_of(&base).expect("color");
+    assert!(close(rgb, warm, 24), "base led {rgb:?} vs warm {warm:?}");
+    for i in 0..5 {
+        let v = get_value(&mut c, &format!("/controls/faders/{i}/led")).expect("fader led");
+        let rgb = color_of(&v).expect("color");
+        assert!(close(rgb, warm, 24), "faders/{i}/led {rgb:?} vs {warm:?}");
+    }
+    // keys backlights (selector kind keys) written as numeric brightness
+    let k0 = get_value(&mut c, "/controls/keys/0/brightness").expect("keys/0/brightness");
+    assert!(k0.as_u64().is_some_and(|v| (15..=100).contains(&v)), "{k0}");
+
+    // a split frame splits the fader band (left red / right blue); by_grid_x maps
+    // band column 0 (left) onto the leftmost grid cell = faders/4
+    push_stream_frame(
+        &dir,
+        "keys",
+        &solid_png(480, 272, [220, 30, 30], [30, 30, 220]),
+        480,
+        272,
+        9002,
+    )
+    .unwrap();
+    let mut ok = false;
+    for _attempt in 0..10 {
+        tick_and_drain(&mut pipeline).await;
+        let mut c2 = connect_client(&dir);
+        let left = color_of(&get_value(&mut c2, "/controls/faders/4/led").unwrap()).unwrap();
+        let right = color_of(&get_value(&mut c2, "/controls/faders/0/led").unwrap()).unwrap();
+        if left.0 > 150 && left.2 < 90 && right.2 > 150 && right.0 < 90 {
+            ok = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    assert!(ok, "fader band did not split left/right after frame change");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn placement_move_orientation_replug_remap_selectors_live() {
+    let Some(_bin) = daemon_bin() else {
+        eprintln!("skip: target/debug/ds-daemon not built");
+        return;
+    };
+    let stack = Stack::start();
+    let dir = stack.dir();
+    let port = stack.port();
+
+    let warm: (u8, u8, u8) = (200, 60, 40);
+    push_stream_frame(
+        &dir,
+        "keys",
+        &solid_png(480, 272, [warm.0, warm.1, warm.2], [warm.0, warm.1, warm.2]),
+        480,
+        272,
+        9101,
+    )
+    .unwrap();
+
+    let cfg = test_config(port);
+    let mut pipeline = Pipeline::new(cfg, &dir.join("daemon.sock"), &dir.join("token")).unwrap();
+    let mut c = connect_client(&dir);
+
+    let keys_serial = serial_of(&get_devices(&mut c), "keys");
+    let knobs_serial = serial_of(&get_devices(&mut c), "knobs");
+    let faders_serial = serial_of(&get_devices(&mut c), "faders");
+
+    // wait until the daemon has solved placement for keys+faders (boot-time async
+    // solve; poll the live map — the initial snapshot may already carry it)
+    wait_map(&pipeline, Duration::from_secs(6), |m| {
+        let k = m.devices.values().find(|d| d.kind == "keys");
+        let f = m.devices.values().find(|d| d.kind == "faders");
+        k.is_some_and(|d| d.placement.is_some()) && f.is_some_and(|d| d.placement.is_some())
+    });
+    tick_and_drain(&mut pipeline).await;
+    // version baseline AFTER the boot settle (the pooler resyncs once at startup)
+    let v0 = pipeline.placement_version();
+    // initial: base, keys@2-3 pinned (15), faders (5); knobs unplaced -> unresolved
+    assert_eq!(pipeline.resolved_paths()[0].as_ref().unwrap().len(), 1);
+    assert_eq!(pipeline.resolved_paths()[2].as_ref().unwrap().len(), 15);
+    assert_eq!(pipeline.resolved_paths()[1].as_ref().unwrap().len(), 5);
+    assert!(pipeline.resolved_paths()[3].is_none());
+
+    // ORIENTATION vertical: the grid transposes deck-wide to 4x6; selectors re-resolve
+    ds_vdev::ctl::request(&stack.vdev_sock, "orientation vertical").unwrap();
+    wait_devices(&mut c, Duration::from_secs(6), |d| {
+        d.as_object()
+            .unwrap()
+            .values()
+            .any(|x| x["kind"] == json!("m0-base") && x["orientation"] == json!("vertical"))
+    });
+    let v1 = wait_version(&pipeline, v0, Duration::from_secs(6));
+    tick_and_drain(&mut pipeline).await;
+    {
+        let map = pipeline.placement_map();
+        assert_eq!(map.orientation(), Some("vertical"));
+        let kp = map.devices[&knobs_serial].placement.as_ref();
+        let fp = map.devices[&faders_serial]
+            .placement
+            .as_ref()
+            .expect("faders placed");
+        assert_eq!((fp.cols, fp.rows), (4, 6), "vertical grid is 4x6: {fp:?}");
+        let _ = kp;
+    }
+    assert!(
+        pipeline.resolved_paths()[2].is_some(),
+        "keys pinned selector still resolves on vertical (slot unchanged)"
+    );
+    assert_eq!(pipeline.resolved_paths()[1].as_ref().unwrap().len(), 5);
+
+    // back to horizontal
+    ds_vdev::ctl::request(&stack.vdev_sock, "orientation horizontal").unwrap();
+    wait_devices(&mut c, Duration::from_secs(6), |d| {
+        d.as_object()
+            .unwrap()
+            .values()
+            .any(|x| x["kind"] == json!("m0-base") && x["orientation"] == json!("horizontal"))
+    });
+    let v2 = wait_version(&pipeline, v1, Duration::from_secs(6));
+    tick_and_drain(&mut pipeline).await;
+
+    // MOVE keys to another connector (proven seating keys@3-1, which also frees the
+    // grid so knobs@1-2-3 becomes placeable): the pinned keys selector drops, the
+    // knobs selector appears, faders drops out (overlap)
+    let reply = ds_vdev::ctl::request(&stack.vdev_sock, "move keys 3-1").unwrap();
+    assert!(reply[0].contains("slot=3-1"), "{reply:?}");
+    wait_devices(&mut c, Duration::from_secs(6), |d| {
+        d[keys_serial.as_str()]["slot"] == json!("3-1")
+            && d[keys_serial.as_str()]["placement"].is_object()
+            && d[knobs_serial.as_str()]["placement"].is_object()
+    });
+    let v3 = wait_version(&pipeline, v2, Duration::from_secs(6));
+    tick_and_drain(&mut pipeline).await;
+    assert!(
+        pipeline.resolved_paths()[2].is_none(),
+        "pinned keys@2-3 selector must be unresolved after the move: {:?}",
+        pipeline.resolved_paths()[2]
+    );
+    assert_eq!(
+        pipeline.resolved_paths()[3].as_ref().unwrap().len(),
+        3,
+        "knobs selector appears once the move frees the grid"
+    );
+    assert!(
+        pipeline.resolved_paths()[1].is_none(),
+        "faders overlap after the move -> unresolved"
+    );
+
+    // LED writes follow the new placement: new frame colour lands on the knobs ring
+    // (retry: /preview/ws serves the frame only after the daemon SENT it to the device)
+    let blue: (u8, u8, u8) = (40, 60, 200);
+    push_stream_frame(
+        &dir,
+        "keys",
+        &solid_png(480, 272, [blue.0, blue.1, blue.2], [blue.0, blue.1, blue.2]),
+        480,
+        272,
+        9102,
+    )
+    .unwrap();
+    let mut blue_ok = false;
+    for _attempt in 0..12 {
+        tick_and_drain(&mut pipeline).await;
+        let mut c2 = connect_client(&dir);
+        let k0 = color_of(&get_value(&mut c2, "/controls/knobs/0/led").unwrap()).unwrap();
+        if close(k0, blue, 24) {
+            blue_ok = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    assert!(
+        blue_ok,
+        "knobs/0/led should follow the new frame {blue:?} after the move"
+    );
+
+    // move keys BACK to 2-3: the pinned selector resolves again, knobs drops
+    ds_vdev::ctl::request(&stack.vdev_sock, "move keys 2-3").unwrap();
+    wait_devices(&mut c, Duration::from_secs(6), |d| {
+        d[keys_serial.as_str()]["slot"] == json!("2-3")
+            && d[keys_serial.as_str()]["placement"].is_object()
+    });
+    let v4 = wait_version(&pipeline, v3, Duration::from_secs(6));
+    tick_and_drain(&mut pipeline).await;
+    assert_eq!(
+        pipeline.resolved_paths()[2].as_ref().unwrap().len(),
+        15,
+        "pinned keys@2-3 selector resolves again after moving back"
+    );
+    assert!(
+        pipeline.resolved_paths()[3].is_none(),
+        "knobs unplaced again"
+    );
+
+    // REPLUG: modules drop to disconnected and come back; the pooled resync follows
+    ds_vdev::ctl::request(&stack.vdev_sock, "replug").unwrap();
+    wait_devices(&mut c, Duration::from_secs(10), |d| {
+        d[keys_serial.as_str()]["connection"] == json!("connected")
+            && d[keys_serial.as_str()]["placement"].is_object()
+            && d[faders_serial.as_str()]["placement"].is_object()
+    });
+    wait_version(
+        &pipeline,
+        v4.max(pipeline.placement_version()),
+        Duration::from_secs(10),
+    );
+    // after the flap settled, the selectors resolve again (stale state dropped)
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        tick_and_drain(&mut pipeline).await;
+        let p = pipeline.resolved_paths();
+        if p[2].is_some() && p[1].is_some() {
+            break;
+        }
+        if Instant::now() > deadline {
+            panic!("selectors did not re-resolve after replug: {p:?}");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(pipeline.resolved_paths()[2].as_ref().unwrap().len(), 15);
+    assert_eq!(pipeline.resolved_paths()[1].as_ref().unwrap().len(), 5);
 }

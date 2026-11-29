@@ -15,11 +15,14 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// One drained frame: the LED offers plus the screen-backlight value.
+/// One drained frame: the LED offers plus the screen-backlight values.
 #[derive(Debug, Clone)]
 pub struct FramePlan {
-    /// (path, colour, brightness) per region control.
+    /// (path, colour, brightness) per resolved LED control.
     pub leds: Vec<(String, Rgb, u8)>,
+    /// (path, brightness) per resolved screen-backlight target (keys/<n>/brightness,
+    /// dial/brightness — e.g. from a `keys`/`dial` selector, DS-159).
+    pub backlights: Vec<(String, u8)>,
     /// Value for every `screen_backlight_paths` entry (already floored).
     pub screen_brightness: u8,
 }
@@ -138,6 +141,10 @@ impl LedWriter {
             let bri = (*bri).max(inner.min_led_brightness);
             todo.push((path.clone(), led_value(*color, bri)));
         }
+        for (path, bri) in &plan.backlights {
+            let bri = (*bri).max(inner.min_screen_brightness);
+            todo.push((path.clone(), json!(bri)));
+        }
         let screen = plan.screen_brightness.max(inner.min_screen_brightness);
         for path in &inner.backlight_paths {
             todo.push((path.clone(), json!(screen)));
@@ -171,18 +178,19 @@ impl LedWriter {
         if !remaining.is_empty() {
             // keep the unwritten remainder pending (split leds/backlights back out)
             let mut leds = Vec::new();
-            let mut screen = plan.screen_brightness;
+            let mut backlights = Vec::new();
             for (path, value) in remaining {
                 if is_led_path(&path) {
                     let c = parse_hex_value(&value);
                     leds.push((path, c.0, c.1));
-                } else {
-                    screen = value.as_u64().unwrap_or(screen as u64) as u8;
+                } else if is_backlight_path(&path) {
+                    backlights.push((path, value.as_u64().unwrap_or(0) as u8));
                 }
             }
             inner.slot = Some(FramePlan {
                 leds,
-                screen_brightness: screen,
+                backlights,
+                screen_brightness: plan.screen_brightness,
             });
         }
         if ops.is_empty() {

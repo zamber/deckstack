@@ -48,37 +48,84 @@ the file is absent). `--once` runs a single sample tick + drain (used by tests);
   "preview_port": null,                  // null → read <data-dir>/http.port
   "poll_hz": 10,                         // frame poll rate
   "targets": ["keys"],                   // frames to poll: "keys" | "dial" | "key:N"
-  "regions": [                           // frame regions → LED controls
-    { "frame": "keys", "rect": [0,0,1,1], "mode": "dominant",
-      "brightness": "luminance",
-      "controls": ["/controls/base/led"] },
-    { "frame": "keys", "rect": [0,0,1,1], "mode": "band", "columns": 2,
-      "brightness": "peak",
-      "controls": ["/controls/knobs/0/led", "/controls/knobs/1/led"] }
+  "assignments": [                       // DS-159: frame region → LOGICAL light target
+    { "frame": "keys", "rect": [0,0,1,1], "mode": "dominant", "brightness": "luminance",
+      "selector": { "kind": "base" } },
+    { "frame": "keys", "rect": [0,0,1,1], "mode": "band", "columns": 3, "brightness": "peak",
+      "selector": { "kind": "knobs", "order": "by_grid_x" } },
+    { "frame": "keys", "rect": [0,0,1,1], "mode": "average",
+      "selector": { "kind": "keys", "slot": "2-3",
+                    "order": "by_distance_to_cell:[2,1]",
+                    "palette": { "colors": ["#ff8800", "#00ff88"] },
+                    "source_region": { "frame": "keys", "rect": [0,0,0.5,1], "mode": "average" } } }
   ],
-  "smoothing_alpha": 0.35,               // EMA; snap when a channel jumps > jump_threshold
+  "smoothing_alpha": 0.35,
   "jump_threshold": 60,
-  "change_threshold": 8,                 // writer skips writes below this per channel
+  "change_threshold": 8,
   "min_led_brightness": 4,
   "min_screen_brightness": 18,
   "screen_backlight_paths": ["/controls/keys/0/brightness", "/controls/dial/brightness"],
-  "writer_hz": 20,                       // drain rate of the latest-wins offer slot
+  "writer_hz": 20,
   "max_sets_per_frame": 3,
   "camera": { "device": "/dev/video0", "width": 640, "height": 480, "fps": 10 }
 }
 ```
 
-- `rect` is fractional `[fx, fy, fw, fh]` of the frame (0..1).
-- `mode`: `average` (region mean, 1 control) | `dominant` (24-hue-bin dominant colour,
-  salon-deck `screen_colour`; 1 control) | `band` (`columns` vertical slice averages,
-  salon-deck `band_colors`; exactly `columns` controls).
-- `brightness`: `peak` (band peak luminance → 20..100, `band_brightness`) |
-  `luminance` (`15+105·lum` → 15..100, `screen_target`).
-- **Writable paths are allow-listed twice** (config validation + writer): region
-  `controls` must be `/controls/base/led` or `/controls/{knobs,faders,rollers}/<n>/led`;
-  `screen_backlight_paths` must be `/controls/keys/<0-14>/brightness` or
-  `/controls/dial/brightness`. Anything else is rejected — the helper cannot write
-  arbitrary state.
+### Assignments and selectors (DS-159)
+
+Each entry of `assignments` (legacy key `regions` still accepted) maps a **frame
+region** (`frame`/`rect`/`mode`/`columns`/`brightness`, exactly as before — or a
+`source_region` nested in the selector, which overrides them) to either:
+
+- `controls`: concrete LED paths (legacy form; validated against the allow-list), or
+- `selector`: a **logical light target resolved against LIVE placement**
+  (`/devices[].placement` + `deck/device/<serial>/placement` events):
+
+```jsonc
+{ "kind": "knobs" | "faders" | "rollers" | "dial" | "keys" | "base",
+  "slot": "1-2-3",                       // optional: pin the exact connector
+  "order": "by_grid_x" | "by_grid_y"                       // sort resolved targets
+           | "by_distance_to:<kind|slot>"
+           | "by_distance_to_cell:[c,r]",
+  "palette": "gradient" | { "colors": ["#ff8800", …] },    // colours across the ordered targets
+  "source_region": { "frame": "keys", "rect": [0,0,1,1], "mode": "band", "columns": 3 } }
+```
+
+- `kind` picks the module: `knobs`/`faders`/`rollers` → `/controls/<kind>/<0..n>/led`
+  (3/5/2 controls), `keys` → `/controls/keys/<0-14>/brightness`, `dial` →
+  `/controls/dial/brightness`, `base` → `/controls/base/led` (placement-independent).
+- `slot` pins one connector; without it every connected, placed module of the kind is
+  selected. **Reattach/reseat/orientation therefore remap the lights automatically:**
+  placement events are pooled ~75 ms (one `/devices` resync per burst, the DS-128
+  debounce pattern) and every selector is re-resolved; stale/disconnected serials
+  drop, one module per connector is enforced, and the writer is invalidated so the
+  new paths are written even when the colour did not change.
+- `order` sorts the resolved control paths by their grid cell (module origin +
+  rot-aware local cell): by grid x/y, or by distance to another module's centre, to a
+  connector cell, or to an explicit cell. Band columns then land left-to-right on the
+  grid, and palettes run along the order.
+- `palette`: `"gradient"` ramps the source colour 35%..100% along the ordered targets;
+  `{"colors": […]}` cycles the listed colours. Without a palette, average/dominant
+  paint all targets the same and band requires `columns ==` target count.
+- A selector that does not resolve (no such module/slot, module unplaced/disconnected,
+  band/count mismatch) is logged and **writes nothing** for that assignment.
+
+- **Writable paths are allow-listed twice** (config validation + writer): selector
+  results must land on `/controls/base/led`, `/controls/{knobs,faders,rollers}/<n>/led`
+  or `/controls/{keys/<n>,dial}/brightness`; `screen_backlight_paths` is backlight-only.
+  Anything else is rejected — the helper cannot write arbitrary state.
+
+### Writing the config atomically (salon-ui contract)
+
+`ambilight.json` is written by salon-ui **atomically: write a temp file in the same
+directory, fsync, then `rename(2)` over `ambilight.json`** — readers either see the old
+or the new complete document, never a torn one. The helper re-reads the file on
+`--once`/startup; a running helper picks up a changed file on restart (or you can
+signal it). Never truncate-write the file in place.
+
+`ds-ambilight --dump-config` prints the effective config (the new `assignments` schema);
+`ds-antilight --resolve` prints every selector resolved against the current live
+placement (handy to debug a seating).
 
 ## Architecture
 
@@ -93,9 +140,18 @@ the file is absent). `--once` runs a single sample tick + drain (used by tests);
 - `src/writer.rs` — latest-wins offer slot drained at `writer_hz` as ONE `set`
   transaction per frame (port of salon-deck's `ColourWriter`: unchanged values
   skipped, ≤ `max_sets_per_frame` per drain, remainder stays pending).
-- `src/pipeline.rs` — the tick: sample each target once, per-region extract + smooth +
-  brightness, offer one plan.
-- `src/main.rs` — the binary (tokio multi-thread runtime).
+- `src/placement.rs` — DS-159 placement client: subscribes `/devices` +
+  `/deck/device/*` on the control socket, pools events 75 ms per burst, does ONE
+  `get /devices` resync per burst (after a subscribe handshake so nothing is missed),
+  and republishes a versioned `PlacementMap` (serial → kind/slot/connection/placement).
+- `src/selector.rs` — the selector engine: parse + resolve selectors against the live
+  map (kind/slot pin, grid-x/y/distance ordering with rot-aware cells, palettes,
+  duplicate-slot rejection) and map extracted colours onto the resolved paths.
+- `src/pipeline.rs` — the tick: re-resolve selectors when the placement version moved
+  (+ writer invalidate), sample each target once, per-region extract + smooth +
+  brightness, colour→path mapping, offer one plan.
+- `src/main.rs` — the binary (tokio multi-thread runtime; `--resolve` prints the
+  resolved selectors).
 
 Pipeline fidelity: the salon-deck ambilight path is `_band_capture` →
 `band_colors(columns=5)` → `BandSampler` (alpha 0.35, jump>60 snap) →
@@ -110,11 +166,19 @@ single transaction and runs off the consumer's event loop.
 - Unit: colour extraction on synthetic JPEG/PNG (solid colour survives JPEG q90,
   band splits left/right, dominant hue vs grey fallback), smoother blend/jump-snap,
   brightness clamps, base64, config validation/allow-list (`cargo test -p ds-ambilight`).
-- Integration (`tests/vdev.rs`, skips when no vdev daemon is reachable): pushes a
-  synthetic PNG to the vdev over the stream socket, runs one pipeline tick, and
-  asserts `/controls/base/led`, `/controls/knobs/{0,1}/led` and the screen
-  backlight paths change to match the frame — then pushes a split frame and asserts
-  the band splits. Restores the previous LED values afterwards.
+- Integration (`tests/vdev.rs`, boots a PRIVATE ds-vdev + real `ds-daemon --preview`
+  on a temp dir; skips when the daemon binary is not built):
+  - `selectors_resolve_and_drive_leds_end_to_end` — selectors resolve against the
+    solved placement (base → `/controls/base/led`, faders band of 5 ordered by grid x,
+    keys pinned at slot `2-3` → 15 brightness paths, unplaced knobs → unresolved), a
+    warm frame lands on the base + fader LEDs, and a split frame splits the band
+    left/right on the grid;
+  - `placement_move_orientation_replug_remap_selectors_live` — drives the vdev ctl:
+    `orientation vertical` transposes the grid to 4×6 and selectors re-resolve;
+    `move keys 3-1` drops the slot-pinned selector, makes knobs placeable (selector
+    appears), drops faders (overlap), and a new frame colour lands on the knobs ring;
+    moving back re-resolves; `replug` drops and restores the mapping via the pooled
+    resync.
 
 ## CPU
 

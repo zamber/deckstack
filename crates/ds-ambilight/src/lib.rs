@@ -23,12 +23,16 @@
 pub mod color;
 pub mod config;
 pub mod pipeline;
+pub mod placement;
+pub mod selector;
 pub mod source;
 pub mod writer;
 pub mod ws;
 
 pub use config::{Brightness, Config, Region, RegionMode, SourceKind};
 pub use pipeline::Pipeline;
+pub use placement::{PlacementClient, PlacementMap};
+pub use selector::{Order, Palette, SelKind, Selector};
 
 /// Crate name, for logs and `--version`.
 pub const CRATE_NAME: &str = "ds-ambilight";

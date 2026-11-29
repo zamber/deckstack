@@ -8,6 +8,7 @@
 //! helper can never write arbitrary state.
 
 use crate::color::parse_hex;
+use crate::selector::{SelKind, Selector};
 use serde::{Deserialize, Serialize};
 
 /// Frame source: deck screen frames over `/preview/ws` (default) or a camera.
@@ -47,11 +48,15 @@ pub enum Brightness {
     Luminance,
 }
 
-/// One region of one frame target mapped to one or more LED controls.
+/// One assignment: a frame region mapped to LED/backlight targets, either by concrete
+/// control paths (`controls`, the legacy form — still accepted and validated against
+/// the allow-list) or by a **placement-aware selector** (`selector`, the documented
+/// default — resolved against live `/devices` placement on every placement change,
+/// DS-159). Exactly one of the two must be present.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Region {
     /// Frame target: `keys` | `dial` | `key:<0-14>` (S6 vocabulary), or `camera` for
-    /// the camera source.
+    /// the camera source. (The selector's own `source_region` overrides this.)
     pub frame: String,
     /// Fractional rectangle `[fx, fy, fw, fh]` of the frame, each 0..1.
     #[serde(default = "default_full")]
@@ -63,9 +68,15 @@ pub struct Region {
     pub columns: usize,
     #[serde(default)]
     pub brightness: Brightness,
-    /// LED control paths this region drives: exactly one for average/dominant,
-    /// exactly `columns` for band.
+    /// Concrete LED control paths this region drives (legacy form): exactly one for
+    /// average/dominant, exactly `columns` for band. Must be empty when `selector` is
+    /// set.
+    #[serde(default)]
     pub controls: Vec<String>,
+    /// DS-159 placement-aware target selector. When present, `controls` must be empty
+    /// and the paths are resolved live from `/devices[].placement`.
+    #[serde(default)]
+    pub selector: Option<Selector>,
 }
 
 fn default_full() -> [f64; 4] {
@@ -128,8 +139,10 @@ pub struct Config {
     /// camera source.
     #[serde(default = "default_targets")]
     pub targets: Vec<String>,
-    #[serde(default = "default_regions")]
-    pub regions: Vec<Region>,
+    /// The light assignments (`assignments`; the legacy key `regions` is accepted as
+    /// an alias). Each maps a frame region to concrete LED paths or a live selector.
+    #[serde(default = "default_assignments", alias = "regions")]
+    pub assignments: Vec<Region>,
     /// EMA smoothing alpha (salon-deck BandSampler uses 0.35).
     #[serde(default = "default_alpha")]
     pub smoothing_alpha: f64,
@@ -193,9 +206,10 @@ fn default_max_sets() -> usize {
     3
 }
 
-/// The salon-deck default: whole keys panel → base LED (dominant colour), left/right
-/// halves → knob LEDs (band of 2), plus the two screen backlight paths.
-fn default_regions() -> Vec<Region> {
+/// The salon-deck default, in the DS-159 selector form: whole keys panel → base LED
+/// (dominant colour), a 3-column band across the knob ring ordered left-to-right on
+/// the grid, plus the two screen backlight paths.
+fn default_assignments() -> Vec<Region> {
     vec![
         Region {
             frame: "keys".into(),
@@ -203,18 +217,29 @@ fn default_regions() -> Vec<Region> {
             mode: RegionMode::Dominant,
             columns: 1,
             brightness: Brightness::Luminance,
-            controls: vec!["/controls/base/led".into()],
+            controls: vec![],
+            selector: Some(Selector {
+                kind: SelKind::Base,
+                slot: None,
+                order: None,
+                palette: None,
+                source_region: None,
+            }),
         },
         Region {
             frame: "keys".into(),
             rect: [0.0, 0.0, 1.0, 1.0],
             mode: RegionMode::Band,
-            columns: 2,
+            columns: 3,
             brightness: Brightness::Peak,
-            controls: vec![
-                "/controls/knobs/0/led".into(),
-                "/controls/knobs/1/led".into(),
-            ],
+            controls: vec![],
+            selector: Some(Selector {
+                kind: SelKind::Knobs,
+                slot: None,
+                order: Some(crate::selector::Order::ByGridX),
+                palette: None,
+                source_region: None,
+            }),
         },
     ]
 }
@@ -226,7 +251,7 @@ impl Default for Config {
             preview_port: None,
             poll_hz: default_poll_hz(),
             targets: default_targets(),
-            regions: default_regions(),
+            assignments: default_assignments(),
             smoothing_alpha: default_alpha(),
             jump_threshold: default_jump(),
             change_threshold: default_change(),
@@ -302,54 +327,84 @@ impl Config {
                 return Err(format!("bad frame target {t:?} (keys | dial | key:0-14)"));
             }
         }
-        if self.regions.is_empty() {
-            return Err("regions must not be empty".into());
+        if self.assignments.is_empty() {
+            return Err("assignments must not be empty".into());
         }
-        for (i, r) in self.regions.iter().enumerate() {
-            if r.frame != "camera" && !valid_frame_target(&r.frame) {
+        for (i, r) in self.assignments.iter().enumerate() {
+            // effective source region (the selector's source_region overrides)
+            let (frame, rect, mode, columns) = match &r.selector {
+                Some(sel) if sel.source_region.is_some() => {
+                    let sr = sel.source_region.as_ref().unwrap();
+                    (sr.frame.as_str(), sr.rect, sr.mode, sr.columns)
+                }
+                _ => (r.frame.as_str(), r.rect, r.mode, r.columns),
+            };
+            if frame != "camera" && !valid_frame_target(frame) {
                 return Err(format!(
-                    "region {i}: bad frame {:?} (keys | dial | key:0-14 | camera)",
-                    r.frame
+                    "assignment {i}: bad frame {frame:?} (keys | dial | key:0-14 | camera)"
                 ));
             }
-            for v in r.rect {
+            for v in rect {
                 if !(0.0..=1.0).contains(&v) {
                     return Err(format!(
-                        "region {i}: rect values must be 0..1, got {:?}",
-                        r.rect
+                        "assignment {i}: rect values must be 0..1, got {rect:?}"
                     ));
                 }
             }
-            if r.rect[0] + r.rect[2] > 1.0 + 1e-9 || r.rect[1] + r.rect[3] > 1.0 + 1e-9 {
-                return Err(format!("region {i}: rect exceeds the frame: {:?}", r.rect));
+            if rect[0] + rect[2] > 1.0 + 1e-9 || rect[1] + rect[3] > 1.0 + 1e-9 {
+                return Err(format!("assignment {i}: rect exceeds the frame: {rect:?}"));
             }
-            let want = match r.mode {
-                RegionMode::Band => r.columns.max(1),
-                _ => 1,
-            };
-            if r.controls.len() != want {
-                return Err(format!(
-                    "region {i}: mode {:?} needs {} control(s), got {}",
-                    r.mode,
-                    want,
-                    r.controls.len()
-                ));
+            if mode == RegionMode::Band && columns == 0 {
+                return Err(format!("assignment {i}: band needs columns >= 1"));
             }
-            for c in &r.controls {
-                if !is_led_path(c) {
-                    return Err(format!(
-                        "region {i}: control {c:?} is not an LED path \
-                         (/controls/base/led or /controls/{{knobs,faders,rollers}}/<n>/led)"
-                    ));
-                }
-                if let Some(hex) = c.strip_prefix("#") {
-                    if parse_hex(&format!("#{hex}")).is_none() {
-                        return Err(format!("region {i}: bad colour {c:?}"));
+            match &r.selector {
+                Some(sel) => {
+                    if !r.controls.is_empty() {
+                        return Err(format!(
+                            "assignment {i}: controls and selector are mutually exclusive"
+                        ));
+                    }
+                    if let Some(slot) = &sel.slot {
+                        if slot.is_empty() || !slot.chars().all(|c| c.is_ascii_digit() || c == '-')
+                        {
+                            return Err(format!(
+                                "assignment {i}: bad slot {slot:?} (port path, e.g. 1-2-3)"
+                            ));
+                        }
+                    }
+                    if let Some(crate::selector::Palette::Colors { colors }) = &sel.palette {
+                        if colors.is_empty() {
+                            return Err(format!("assignment {i}: palette colors empty"));
+                        }
+                        for c in colors {
+                            if parse_hex(c).is_none() {
+                                return Err(format!(
+                                    "assignment {i}: bad palette colour {c:?} (want #rrggbb)"
+                                ));
+                            }
+                        }
                     }
                 }
-            }
-            if r.mode == RegionMode::Band && r.columns == 0 {
-                return Err(format!("region {i}: band needs columns >= 1"));
+                None => {
+                    let want = match mode {
+                        RegionMode::Band => columns.max(1),
+                        _ => 1,
+                    };
+                    if r.controls.len() != want {
+                        return Err(format!(
+                            "assignment {i}: mode {mode:?} needs {want} control(s), got {}",
+                            r.controls.len()
+                        ));
+                    }
+                    for c in &r.controls {
+                        if !is_led_path(c) {
+                            return Err(format!(
+                                "assignment {i}: control {c:?} is not an LED path \
+                                 (/controls/base/led or /controls/{{knobs,faders,rollers}}/<n>/led)"
+                            ));
+                        }
+                    }
+                }
             }
         }
         for p in &self.screen_backlight_paths {
@@ -408,18 +463,134 @@ mod tests {
     #[test]
     fn config_rejects_non_led_controls() {
         let mut cfg = Config::default();
-        cfg.regions[0].controls = vec!["/controls/keys/0/image".into()];
+        let mut a = cfg.assignments[0].clone();
+        a.selector = None;
+        a.controls = vec!["/controls/keys/0/image".into()];
+        cfg.assignments[0] = a;
         assert!(cfg.validate().is_err());
-        cfg.regions[0].controls = vec!["/settings/x".into()];
+        let mut cfg = Config::default();
+        let mut a = cfg.assignments[0].clone();
+        a.selector = None;
+        a.controls = vec!["/settings/x".into()];
+        cfg.assignments[0] = a;
         assert!(cfg.validate().is_err());
         cfg = Config {
             screen_backlight_paths: vec!["/controls/base/led".into()],
             ..Default::default()
         };
         assert!(cfg.validate().is_err());
+        // legacy concrete band: columns must match controls
         let mut cfg = Config::default();
-        cfg.regions[1].controls = vec!["/controls/knobs/0/led".into()]; // band of 2 needs 2
+        let mut a = cfg.assignments[1].clone();
+        a.selector = None;
+        a.controls = vec!["/controls/knobs/0/led".into()]; // band of 3 needs 3
+        cfg.assignments[1] = a;
         assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn selector_and_controls_are_mutually_exclusive() {
+        let mut cfg = Config::default();
+        cfg.assignments[0].controls = vec!["/controls/base/led".into()];
+        assert!(
+            cfg.validate().is_err(),
+            "selector + controls must be rejected"
+        );
+    }
+
+    #[test]
+    fn default_config_uses_selectors() {
+        let cfg = Config::default();
+        assert!(cfg
+            .assignments
+            .iter()
+            .all(|a| a.selector.is_some() && a.controls.is_empty()));
+        assert_eq!(
+            cfg.assignments[0].selector.as_ref().unwrap().kind,
+            SelKind::Base
+        );
+        assert_eq!(
+            cfg.assignments[1].selector.as_ref().unwrap().kind,
+            SelKind::Knobs
+        );
+        cfg.validate().unwrap();
+        // --dump-config shows the new schema
+        let text = serde_json::to_string_pretty(&cfg).unwrap();
+        assert!(text.contains("\"assignments\""), "{text}");
+        assert!(text.contains("\"selector\""), "{text}");
+    }
+
+    #[test]
+    fn legacy_regions_key_is_accepted_as_alias() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("ambilight.json");
+        std::fs::write(
+            &p,
+            r#"{"regions":[{"frame":"keys","mode":"band","columns":2,
+                 "controls":["/controls/knobs/0/led","/controls/knobs/1/led"]}]}"#,
+        )
+        .unwrap();
+        let cfg = Config::load(&p).unwrap();
+        assert_eq!(cfg.assignments.len(), 1);
+        assert_eq!(cfg.assignments[0].controls.len(), 2);
+        assert!(cfg.assignments[0].selector.is_none());
+        cfg.validate().unwrap();
+    }
+
+    #[test]
+    fn selector_config_loads_and_validates() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("ambilight.json");
+        std::fs::write(
+            &p,
+            r#"{"assignments":[
+                {"frame":"keys","mode":"dominant","selector":{"kind":"base"}},
+                {"frame":"keys","mode":"band","columns":3,
+                 "selector":{"kind":"knobs","slot":"1-2-3","order":"by_grid_x","palette":"gradient"}},
+                {"frame":"dial","mode":"average",
+                 "selector":{"kind":"dial","order":"by_distance_to_cell:[2,1]",
+                             "source_region":{"frame":"keys","rect":[0,0,0.5,1],"mode":"average"}}}
+            ]}"#,
+        )
+        .unwrap();
+        let cfg = Config::load(&p).unwrap();
+        assert_eq!(cfg.assignments.len(), 3);
+        assert_eq!(
+            cfg.assignments[1]
+                .selector
+                .as_ref()
+                .unwrap()
+                .slot
+                .as_deref(),
+            Some("1-2-3")
+        );
+        assert_eq!(
+            cfg.assignments[2]
+                .selector
+                .as_ref()
+                .unwrap()
+                .source_region
+                .as_ref()
+                .unwrap()
+                .rect,
+            [0.0, 0.0, 0.5, 1.0]
+        );
+        // bad palette colour rejected at load
+        let bad = dir.path().join("bad.json");
+        std::fs::write(
+            &bad,
+            r#"{"assignments":[{"frame":"keys","selector":{"kind":"knobs","palette":{"colors":["red"]}}}]}"#,
+        )
+        .unwrap();
+        assert!(Config::load(&bad).is_err());
+        // bad order rejected at load (serde)
+        let bad2 = dir.path().join("bad2.json");
+        std::fs::write(
+            &bad2,
+            r#"{"assignments":[{"frame":"keys","selector":{"kind":"knobs","order":"sideways"}}]}"#,
+        )
+        .unwrap();
+        assert!(Config::load(&bad2).is_err());
     }
 
     #[test]
@@ -437,8 +608,8 @@ mod tests {
         let cfg = Config::load(&p).unwrap();
         assert_eq!(cfg.source, SourceKind::Camera);
         assert_eq!(cfg.poll_hz, 5.0);
-        assert_eq!(cfg.regions.len(), 1);
-        assert_eq!(cfg.regions[0].columns, 3);
+        assert_eq!(cfg.assignments.len(), 1);
+        assert_eq!(cfg.assignments[0].columns, 3);
         // missing file -> defaults
         let cfg2 = Config::load(&dir.path().join("nope.json")).unwrap();
         assert_eq!(cfg2.source, SourceKind::ScreenFrames);
