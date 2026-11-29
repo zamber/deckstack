@@ -73,13 +73,14 @@ pub const DEVICE_EVENTS: [&str; 6] = [
 ];
 
 /// Events of `deck/system/<event>` (actions.md §1).
-pub const SYSTEM_EVENTS: [&str; 6] = [
+pub const SYSTEM_EVENTS: [&str; 7] = [
     "start",
     "stop",
     "rev",
     "binding-error",
     "exec",
     "crash-recovered",
+    "storm-detected", // DS-166: emitted by tools/stormguard.py on event/journal/load spikes
 ];
 
 /// Events of `daemon/<event>` (the router's own lifecycle namespace).

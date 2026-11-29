@@ -14,7 +14,7 @@ deck/control/<control>/<aspect>      control: … | base;  aspect: led | backlig
 deck/device/<serial>/<event>         connected | disconnected | orientation | moved | faders
                                      | placement (DS-149: daemon-solved grid placement,
                                      see placement.md §9)
-deck/system/<event>                  start | stop | rev | binding-error | exec | crash-recovered
+deck/system/<event>                  start | stop | rev | binding-error | exec | crash-recovered | storm-detected (DS-166, stormguard)
 daemon/<event>                       start | stop | reload        (daemon lifecycle namespace)
 app/<sender>/<topic>                 any external program (ds emit app/focus/changed …)
 plugin/<id>/<event>                  reserved for the plugin host (phase 5)
