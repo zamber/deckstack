@@ -1,24 +1,25 @@
 # deckstack
 
-A ground-up, CLI-first replacement base for the MasterHub/HubDeck controller stack
-(Cooler Master MasterHub + key, dial, fader, knob and roller modules). Governing intent:
-[`BRIEF.md`](BRIEF.md), requirements R1 to R12 and the scope amendment of 2026-11-22.
-**Scope is normative in [`docs/00-scope.md`](docs/00-scope.md)**. The alpha is Linux only,
-starts from an empty state, ships no presets or sample decks, has no migration or import,
-has no web UI, and treats agent steering as first-class. Evidence about the two earlier
+A CLI-first replacement for the MasterHub/HubDeck controller stack (Cooler Master
+MasterHub + key, dial, fader, knob and roller modules), built from the ground up.
+Governing intent: [`BRIEF.md`](BRIEF.md), requirements R1 to R12 and the scope amendment
+of 2026-11-22.
+Scope is normative in [`docs/00-scope.md`](docs/00-scope.md). The alpha is Linux only and
+starts from an empty state. It ships no presets or sample decks, has no migration or
+import, and has no web UI. Agent steering is first-class. Evidence about the two earlier
 implementations is in [`docs/discovery/`](docs/discovery/). That directory is read-only.
 Citation prefixes: `hubdeck/` is the Python predecessor, `upstream/` is the Tauri
 predecessor.
 
-**Status: alpha scope, working software.** The daemon, CLI, virtual device, and
-conformance suites exist and run (see "Run it"). Nothing here edits the two predecessor
-codebases.
+Status: alpha scope, working software. The daemon, CLI, virtual device, and conformance
+suites exist and run (see "Run it"). Nothing here edits the two predecessor codebases.
 
 ## Run it
 
-Operator guide: **[docs/runbook.md](docs/runbook.md)**. It covers install and build, first start on the
-virtual device, real hardware (udev and a `hid:` URI), the systemd user unit, logs, status and health,
-token handling, restart and upgrade, crash recovery, backup and restore, and troubleshooting.
+The operator guide is [docs/runbook.md](docs/runbook.md). It covers install and build,
+first start on the virtual device, real hardware via udev and a `hid:` URI, the systemd
+user unit, logs, status and health, token handling, restart and upgrade, crash recovery,
+backup and restore, and troubleshooting.
 
 ```sh
 cargo build --release --workspace                       # target/release/{ds,ds-daemon,ds-vdev,ds-vdevctl}
@@ -48,7 +49,7 @@ python3 tests/e2e/run.py         # end-to-end smoke on the virtual device
 Docs start at [`docs/00-scope.md`](docs/00-scope.md) (normative alpha scope) and
 [`PLAN.md`](PLAN.md), the one-page plan. Contributor and coding-agent conventions live in
 [`AGENTS.md`](AGENTS.md). Wire formats are contracts. Change `schemas/*.json` and
-`docs/contracts/*` together and keep `sh tests/fixtures/validate.sh` printing
+`docs/contracts/*` together, and keep `sh tests/fixtures/validate.sh` printing ALL CHECKS PASSED.
 
 ## How to read this repo
 

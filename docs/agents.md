@@ -354,3 +354,29 @@ agent and every service, including your own code:
   `deck/system/storm-detected`. **Never restart anything during a storm** — stop the
   writer side first, and only after rates are flat for 5 min consider any restart; never
   restart the daemon mid-storm.
+
+## 10. USER-FACING COPY — unslop skill (mandatory)
+
+Every agent writing user-facing text (site/, README, man pages, `--help` strings,
+release notes, error messages shown to users) must pass the copy through the `unslop`
+skill before committing. Top rules, inline:
+
+- No AI vocabulary: additionally, crucial, delve, enhance, foster, landscape, pivotal,
+  showcase, testament, underscore, vibrant. Use plain words: "use", not "utilize" or
+  "leverage".
+- Say "is" or "has", not "serves as", "stands as", "boasts", "features". One name per
+  thing; repeat it. No "not just X but Y". No "from X to Y" unless X and Y sit on a
+  real scale.
+- No em dashes, en dashes, or hyphens used as dashes, and no parentheses in their place.
+  A colon goes before a list or an example, never mid-sentence as a connector.
+- Sentence-case headings. Straight quotes. No decorative emojis.
+- No bolded proper nouns. No bold label plus colon that restates its line.
+- Active voice; name the actor. One idea per sentence. Cut adverbs and give the number.
+- No chatbot phrases ("I hope this helps", "Let me know if..."), no praise or agreement
+  openers. Cut filler: "in order to" becomes "to".
+- At most one hedge per text: "may".
+- No abstract metaphor nouns: substrate, wedge, vector, nexus, primitive, harness,
+  surface, scaffolding, paradigm, ratchet, north star, flywheel. Use the concrete word.
+- Say what it does with the mechanism or the number, not how it feels. No metaphors or
+  personified code. Whole sentences with articles and verbs; spell out arrows and
+  abbreviations. Do not force threes.
