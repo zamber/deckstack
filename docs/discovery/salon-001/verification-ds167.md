@@ -78,6 +78,20 @@ confirms each tile's content is the upright tile turned CW by rot.
   (DS-162 evidence notes "dial rot 90"); at the current seating (dial@1-2-3 rot 0)
   offset 0 is camera-upright. If the symptom reappears with the dial at another slot,
   suspect the matrix entry (R1), not the offset table.
+- **R6 — open contradiction with DS-171 (filed after this verification, commit
+  `d4968e3`):** DS-171 claims owner ground truth "everything is skewed 90° clockwise"
+  in every orientation/rot and prescribes a constant `DECK_SKEW_CORRECTION = -90`
+  for all screens, explicitly "IGNORE THE CAMERA". That contradicts (a) the
+  contract derivation above (a constant per-kind offset can only be 0; the screen is
+  rigid with the module), (b) the DS-167 camera A/B crops (offset 0 → upright glyphs
+  at rot 0), and (c) the DS-143/DS-137 camera-verified rot semantics. The camera
+  (/dev/video1) was absent during this verification, so the paper-marker arbitration
+  could not be re-run; treat the DS-167 pinning as **provisional until the camera is
+  back and the markers (not the glyph orientation alone) confirm the facing view**.
+  If the markers show the true facing view differs from `raw.rotate(90, expand=True)`
+  by 90°, DS-171's constant would follow — but then the webapp's `rotate(-rot)`
+  (check 9) would be wrong too, which DS-133/137 camera-verified rendering argues
+  against.
 
 ## Verdict
 
