@@ -27,6 +27,22 @@ did not land inside the 35-min watch window (keys/rollers stayed disconnected;
 the parallel DS-139 watch also recorded 0 connect episodes) — that camera-oracle
 moment stays with SALON-003. Remaining: item 4 below (DS-115 watchdog).
 
+**DS-146 addendum (2026-11-29 ~03:11 CET): per-module screen rotation deployed live.**
+Branch `salon-002-ds112-port` commit 199982a (DS-146) is now running in the pinned
+worktree (`salon-deck.service` restarted only, MainPID 34463; deckstack.service
+untouched): `deck_placement.py` is a line-by-line port of the camera-verified
+webapp solver (DS-137 `map_cell`/`map_rot` = (row,5-col) + rot+90, DS-143
+`pref` tie-break — it previously used the pre-DS-137 plain transpose), the
+assets matrix is synced to the full 135-entry DS-138/DS-143/DS-146 matrix, and
+`salon_deck.py` `_screen_degrees(kind)` rotates the **dial screen** by the dial
+module's placement rot (+ base tilt) and the **panel** by the keys module's rot.
+Live `http://127.0.0.1:8766/state.json` after deploy matches the webapp render and
+the webcam: keys@1-3-2 (2,0) rot 0, dial@1-2-3 (0,0) rot 0, knobs@4-4 (0,2)
+rot 180, rollers@4-2 (2,3) 4x1 rot 90 fully on the bottom row (previously dial
+"no matrix entry", rollers "connector taken / no fit"). Branch tests 209 OK.
+Evidence: salon-deck `docs/evidence/ds-146/`; deckstack
+`docs/discovery/salon-001/ds146-*`.
+
 ## Why
 
 The salon-deck app predates the (slot, orientation) device identity and the

@@ -845,10 +845,11 @@
     "row": 1
   },
   "rollers@4-2": {
-    "col": 3,
-    "confidence": "derived",
+    "col": 2,
+    "confidence": "verified-camera",
     "rot": 90,
-    "row": 3
+    "row": 3,
+    "source": "camera: DS-146 2026-11-29 (docs/discovery/salon-001/ds146-README.md) - rollers fully on the bottom row, cells (2,3)-(5,3), left end aligned with the keys module's left edge"
   },
   "rollers@4-3": {
     "col": 1,

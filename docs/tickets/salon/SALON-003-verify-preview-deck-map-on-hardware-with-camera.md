@@ -18,6 +18,20 @@ daemon build is deployed on the salon deck (needs the sysfs `authorized` toggle,
 root), and the camera-oracle re-run of a physical tilt/reseat during a live watch
 (no connect/moved events arrived in the DS-140 35-min window — keys/rollers stayed
 disconnected; DS-139 recorded 0 connect episodes in its 607 s window either).
+**DS-146 addendum (2026-11-29 ~03:20 CET): camera re-audit of the current live
+seating (keys@1-3-2, dial@1-2-3, knobs@4-4, rollers@4-2, base horizontal) with
+fresh /dev/video1 frames — see `docs/discovery/salon-001/ds146-README.md` +
+`ds146-audit.txt` + `ds146-sidebyside.jpg`. Result: the preview render matched the
+camera cell-by-cell and rotation-by-rotation for keys/dial/knobs; the one wrong
+entry was `rollers@4-2`'s connector cell — the physical module sits fully on the
+bottom row (cells (2,3)-(5,3)), so the matrix entry was corrected to (2,3) rot 90
+`verified-camera` and the live webapp now renders it on-base
+(`ds146-webapp-live-after.png`); salon-deck's consumer side was fixed the same way
+and now rotates the dial screen / keys panel by each module's placement rot
+(salon-deck `docs/evidence/ds-146/`). Camera-oracle moment of a physical
+tilt/reseat during a live watch is still open (owner rotating modules manually;
+watch-only during DS-146).
+
 Date: 2026-11-28
 Session: salon-deck live session 2026-11-28 15:07–15:55 CET (DS-124 vdev+camera session
 13:54 CET the same day; DS-125 live `--preview` session 15:07–15:55 CET)

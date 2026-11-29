@@ -221,6 +221,14 @@ def all_slots() -> list:
 #   [uni]   unanimous cell of the swept matrix entries for the slot
 #   [note]  best-effort sweep rounds disagree; the documented reading wins
 #           (README "Not placed confidently" + derivation-method notes)
+# DS-146 (2026-11-29): the canonical table stays slot-keyed (the deck-map pins
+# come from the knob sweep), but a KIND may override its connector cell from the
+# camera: rollers@4-2 is pinned at (2,3) rot 90 "verified-camera" — the webcam
+# shows the rollers fully on the bottom row (cells (2,3)-(5,3), left end aligned
+# with the keys module's left edge), not overhanging at (3,3)-(6,3) as the
+# canonical cell (3,3) renders it. Swept/camera entries are preserved verbatim
+# by build_matrix, so the override survives regeneration; cross_check only
+# requires the canonical cell to remain among the slot's recorded cells.
 CONNECTOR_CELLS = {
     # top-left connector TL (0,0)
     "1-2-3": (0, 0),  # [map] TL r0 (REF knob top-left, verified)

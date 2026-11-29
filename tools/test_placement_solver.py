@@ -292,8 +292,7 @@ def test_e_full_matrix_connector_semantics_camera():
               f"(e) ref {key} -> top-left {want}, got {(r.get('col'), r.get('row'))}")
     # DS-143: the physical rotation invariant — knobs@4-4 (bottom-left connector,
     # base horizontal) renders at rot 180, not the orientation-bias rot 0 (the
-    # live repro: the knob triangle was 180 deg off); rollers@4-2 (bottom-middle)
-    # re-anchors to rot 180 and now fits on the bottom row extending right
+    # live repro: the knob triangle was 180 deg off)
     r = ps.solve([dev(("knobs", "4-4"))], "horizontal", matrix=matrix, connector_semantics=True)[0]
     check((r["col"], r["row"], r["rotation"]) == (0, 2, 180),
           f"(e) DS-143 knobs@4-4 -> (0,2,rot180) by matrix-rot preference (got {(r.get('col'), r.get('row'), r.get('rotation'))})")
@@ -301,9 +300,17 @@ def test_e_full_matrix_connector_semantics_camera():
                    "horizontal", matrix=matrix, connector_semantics=True)
     by = {r["kind"]: r for r in res}
     check(all(not r.get("unplaced") for r in res),
-          f"(e) DS-143 live config places all 4 modules: {[r.get('reason') for r in res if r.get('unplaced')]}")
-    check((by["rollers"]["col"], by["rollers"]["row"]) == (3, 3),
-          f"(e) DS-143 rollers@4-2 at connector (3,3) extending right, got {(by['rollers'].get('col'), by['rollers'].get('row'))}")
+          f"(e) DS-143/DS-146 live config places all 4 modules: {[r.get('reason') for r in res if r.get('unplaced')]}")
+    # DS-146 camera: rollers@4-2 sits FULLY on the bottom row at cells (2,3)-(5,3)
+    # (connector cell (2,3), rot 90) — the webcam shows the module's left end
+    # aligned with the keys module's left edge and its right end at the base's
+    # right edge, so the old connector cell (3,3) rendered it one cell too far
+    # right, overhanging col 6 off the 6-wide grid
+    check((by["rollers"]["col"], by["rollers"]["row"], by["rollers"]["rotation"]) == (2, 3, 90),
+          f"(e) DS-146 rollers@4-2 at connector (2,3) fully on the bottom row extending right, "
+          f"got {(by['rollers'].get('col'), by['rollers'].get('row'), by['rollers'].get('rotation'))}")
+    check(all(0 <= c < 6 for c, _ in by["rollers"]["cells"]),
+          f"(e) DS-146 rollers@4-2 keeps every cell on the 6-wide base: {by['rollers']['cells']}")
     occ = set()
     for r in res:
         cells = {tuple(c) for c in r["cells"]}

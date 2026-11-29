@@ -303,3 +303,30 @@ their in-place candidates. Camera spot-check of the live config
 cell-by-cell and rotation-by-rotation. Evidence: `ds143-README.md`,
 `ds143-audit.txt`, `ds143-cam-live-raw.jpg`, `ds143-cam-live-facing-annotated.jpg`,
 `ds143-webapp-live-before.png`, `ds143-webapp-live-after.png`, `ds143-sidebyside.jpg`.
+
+## Camera-verified rollers correction + consumer rotation (DS-146, 2026-11-29)
+
+Fresh `/dev/video1` frames (raw layout identical to `ds143-cam-live-raw.jpg`, so the
+live seating is unchanged: keys@1-3-2, dial@1-2-3, knobs@4-4, rollers@4-2, base
+horizontal) show the physical rollers module **fully on the bottom row**: its left
+end cap sits at the col-2 boundary (aligned with the keys module's left edge) and
+it is 4 cells long, ending at the base's right edge — cells (2,3)-(5,3). The old
+entry `rollers@4-2` (connector cell (3,3) rot 90, derived) rendered it at cells
+(3,3)-(6,3), hanging col 6 off the 6-wide grid. Corrected to **(2,3) rot 90
+`confidence: "verified-camera"`** (consistent with the rollers sweep's
+"rot90cw, bottom-left" reading); `tools/gen_placement_matrix.py` now documents
+that a kind may override the slot-canonical connector cell from camera evidence
+and preserves such entries on regeneration. The rotation audit of the live slots
+vs the camera (`ds146-audit.txt`): keys@1-3-2 rot 0 (logo upright in the facing
+view), dial@1-2-3 rot 0, knobs@4-4 rot 180 (LED ring pair at the module's bottom)
+all match — only the rollers cell was wrong. The preview webapp now also draws the
+knob **LED ring as segments** (24-segment `stroke-dasharray` ring + value arc +
+min-stop dot) inside the module-local rotated group, so the knob module's rot is
+visible in any orientation (vdev-verified at rot 90/180 and under a vertical base,
+where DS-137 maps rot +90). salon-deck (branch `salon-002-ds112-port`, commit
+199982a) got the same solver port (DS-137 `map_cell`/`map_rot`, DS-143 `pref`)
+and now rotates the dial screen by the dial module's rot and the panel by the
+keys module's rot; its live `/state.json` matches the webapp and the camera.
+Evidence: `ds146-README.md`, `ds146-audit.txt`, `ds146-cam-live-*.jpg`,
+`ds146-cam-live-facing-annotated.png`, `ds146-webapp-live-{before,after}.png`,
+`ds146-sidebyside.jpg`, `ds146-vdev-*.png`; salon-deck: `docs/evidence/ds-146/`.

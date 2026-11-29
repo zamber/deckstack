@@ -827,8 +827,32 @@
         svgEl("circle", { cx: kx, cy: ky, r: 29.5, fill: "none", stroke: "#1c1c21", "stroke-width": 2.2, "class": "well-ring" }, kg2);
         if (kpaint && kop > 0) {
           svgEl("circle", { cx: kx, cy: ky, r: 42, fill: kpaint, opacity: 0.18 * kop, "class": "led-halo" }, kg2);
-          svgEl("circle", { cx: kx, cy: ky, r: 29.5, fill: "none", stroke: kpaint, "stroke-width": 5, opacity: 0.8 * kop, "class": "led-ring" }, kg2);
-          svgEl("circle", { cx: kx, cy: ky, r: 29.5, fill: "none", stroke: kpaint, "stroke-width": 2.2, opacity: kop, "class": "led-ring2" }, kg2);
+          // DS-146: the knob module has no screen — its streamable visual is the
+          // LED ring, so it is drawn as a SEGMENTED ring (24 segments) plus the
+          // value arc from the min-stop to the knob pointer. kg2 lives in the
+          // module-local `inner` group, which is rotated by the module's rot
+          // about the module center, so the segment positions rotate with the
+          // module in any orientation (0/90/180/270, flat or vertical base).
+          var R = 29.5, CIRC = 2 * Math.PI * R, SEG = 24;
+          var dash = (CIRC * 0.62 / SEG).toFixed(2) + " " + (CIRC * 0.38 / SEG).toFixed(2);
+          svgEl("circle", { cx: kx, cy: ky, r: R, fill: "none", stroke: kpaint, "stroke-width": 5, opacity: 0.8 * kop, "stroke-dasharray": dash, "class": "led-ring" }, kg2);
+          svgEl("circle", { cx: kx, cy: ky, r: R, fill: "none", stroke: kpaint, "stroke-width": 2.2, opacity: kop, "class": "led-ring2" }, kg2);
+          // value arc: from the min-stop (-120 deg) to the knob angle ka (SVG
+          // rotate convention: 0 = up, positive = clockwise)
+          var pt = function (a) {
+            var rad = a * Math.PI / 180;
+            return [kx + R * Math.sin(rad), ky - R * Math.cos(rad)];
+          };
+          var p0 = pt(-120), p1 = pt(ka);
+          var large = (ka - (-120)) > 180 ? 1 : 0;
+          svgEl("path", {
+            d: "M" + p0[0].toFixed(1) + " " + p0[1].toFixed(1) +
+               "A" + R + " " + R + " 0 " + large + " 1 " + p1[0].toFixed(1) + " " + p1[1].toFixed(1),
+            fill: "none", stroke: kpaint, "stroke-width": 5.6, "stroke-linecap": "round",
+            opacity: 0.95 * kop, "class": "led-ring-val", "pointer-events": "none"
+          }, kg2);
+          // min-stop index dot: makes the ring's rotation visible at a glance
+          svgEl("circle", { cx: p0[0], cy: p0[1], r: 2.6, fill: kpaint, opacity: 0.9 * kop, "class": "led-ring-stop", "pointer-events": "none" }, kg2);
         }
         svgEl("circle", { cx: kx, cy: ky + 2.5, r: 26, fill: "#000", opacity: 0.7, "class": "knob-shadow" }, kg2);
         svgEl("circle", { cx: kx, cy: ky, r: 26, fill: "url(#ds-knurl)", "class": "knob" }, kg2);
