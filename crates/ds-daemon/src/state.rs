@@ -245,6 +245,9 @@ impl StateTask {
         // (DS-040). Telemetry events never enter the bus (S1). Publishing only enqueues
         // into bounded per-subscriber queues, so the state task never blocks on a
         // subscriber (backpressure: drop-oldest + counted `dropped`, see router::bus).
+        // DS-144: LED/backlight paths additionally publish their
+        // `deck/control/<control>/{led,backlight}` topic event, right after the state
+        // event of the same commit, so topic subscribers see them too.
         {
             let bus = self.bus.clone();
             let cb: ds_state::store::WatchCallback = Arc::new(move |ev: Event| {
@@ -252,12 +255,15 @@ impl StateTask {
                     return;
                 }
                 bus.publish(crate::router::Event::State {
-                    path: ev.path,
+                    path: ev.path.clone(),
                     ts_ms: lifecycle::now_ms() as u64,
-                    value: ev.value,
-                    prev: ev.prev,
+                    value: ev.value.clone(),
+                    prev: ev.prev.clone(),
                     rev: ev.rev.unwrap_or(0),
                 });
+                if let Some(aspect) = crate::router::control_aspect_event(&ev.path, &ev.value) {
+                    bus.publish(aspect);
+                }
             });
             if let Err(e) = self.store.subscribe("/", cb) {
                 lifecycle::log(
@@ -718,6 +724,108 @@ mod tests {
         // a change outside the pattern is not delivered
         h.set(Transaction::new(vec![Op::set("/settings/x", json!(1))]))
             .unwrap();
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
+        h.stop();
+        t.join().unwrap();
+    }
+
+    #[test]
+    fn committed_led_and_backlight_changes_publish_state_and_aspect_topic_events() {
+        // DS-144: a committed LED/backlight path yields the ordinary state event AND a
+        // `deck/control/<control>/{led,backlight}` topic event on the bus.
+        let (h, t, _rx, bus, _lane) = spawn_fresh();
+        let (sink, rx) = std::sync::mpsc::channel();
+        let sink = std::sync::Arc::new(crate::router::FnSink(std::sync::Arc::new(
+            move |msg: &serde_json::Value| {
+                let _ = sink.send(msg.clone());
+            },
+        )));
+        bus.subscribe(
+            crate::router::Pattern::parse_wire("/controls").unwrap(),
+            None,
+            "/controls".to_string(),
+            sink.clone(),
+        );
+        bus.subscribe(
+            crate::router::Pattern::parse_wire("/deck/control/*").unwrap(),
+            None,
+            "/deck/control/*".to_string(),
+            sink,
+        );
+        let rev = h
+            .set(Transaction::new(vec![Op::set(
+                "/controls/knobs/1/led",
+                json!({"mode": "static", "color": "#ff2200", "brightness": 80}),
+            )]))
+            .unwrap();
+        // both subscriptions share one sink, so the two events (state + aspect topic)
+        // arrive in either order across their drainer threads — assert on the set
+        let mut msgs = Vec::new();
+        while let Ok(m) = rx.recv_timeout(Duration::from_millis(500)) {
+            msgs.push(m);
+            if msgs.len() == 2 {
+                break;
+            }
+        }
+        assert_eq!(msgs.len(), 2, "state event + aspect topic event: {msgs:?}");
+        let state_ev = msgs
+            .iter()
+            .find(|m| m.get("topic").is_none())
+            .expect("the state event");
+        let topic_ev = msgs
+            .iter()
+            .find(|m| m.get("topic").is_some())
+            .expect("the aspect topic event");
+        assert_eq!(state_ev["op"], "event");
+        assert_eq!(state_ev["path"], "/controls/knobs/1/led");
+        assert_eq!(state_ev["rev"], rev);
+        assert_eq!(topic_ev["op"], "event");
+        assert_eq!(topic_ev["topic"], "deck/control/knobs.1/led");
+        assert_eq!(topic_ev["path"], "/deck/control/knobs.1/led");
+        assert_eq!(topic_ev["payload"]["led"]["color"], "#ff2200");
+        assert_eq!(topic_ev["payload"]["index"], 1);
+        assert!(topic_ev.get("rev").is_none());
+        // backlight: keys brightness -> deck/control/keys.3/backlight
+        let rev2 = h
+            .set(Transaction::new(vec![Op::set("/controls/keys/3/brightness", json!(42))]))
+            .unwrap();
+        let mut msgs = Vec::new();
+        while let Ok(m) = rx.recv_timeout(Duration::from_millis(500)) {
+            msgs.push(m);
+            if msgs.len() == 2 {
+                break;
+            }
+        }
+        let state_ev = msgs.iter().find(|m| m.get("topic").is_none()).unwrap();
+        let topic_ev = msgs.iter().find(|m| m.get("topic").is_some()).unwrap();
+        assert_eq!(state_ev["path"], "/controls/keys/3/brightness");
+        assert_eq!(state_ev["rev"], rev2);
+        assert_eq!(topic_ev["topic"], "deck/control/keys.3/backlight");
+        assert_eq!(topic_ev["payload"]["brightness"], 42);
+        // base led
+        h.set(Transaction::new(vec![Op::set(
+            "/controls/base/led",
+            json!({"mode": "static", "color": "#00ffcc", "brightness": 90}),
+        )]))
+        .unwrap();
+        let mut msgs = Vec::new();
+        while let Ok(m) = rx.recv_timeout(Duration::from_millis(500)) {
+            msgs.push(m);
+            if msgs.len() == 2 {
+                break;
+            }
+        }
+        let topic_ev = msgs.iter().find(|m| m.get("topic").is_some()).unwrap();
+        assert_eq!(topic_ev["topic"], "deck/control/base/led");
+        // a non-LED change publishes only the state event (no topic event)
+        h.set(Transaction::new(vec![Op::set(
+            "/controls/keys/3/label",
+            json!("Salon"),
+        )]))
+        .unwrap();
+        let m = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(m["path"], "/controls/keys/3/label");
+        assert!(m.get("topic").is_none());
         assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
         h.stop();
         t.join().unwrap();

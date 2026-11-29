@@ -7,6 +7,10 @@ R3/R4/R8. Design: ADR-007, D07. Binding schema: `schemas/binding.json`. Fixes S3
 ```
 deck/control/<control>/<gesture>     control: keys.0 | dial | knobs.0 | faders.2 | rollers.1
                                      gesture: down | up | long | double | rotate | slide | value
+deck/control/<control>/<aspect>      control: … | base;  aspect: led | backlight (DS-144:
+                                     state aspects, published on committed LED/backlight
+                                     changes — led on base/knobs/faders/rollers,
+                                     backlight on keys/dial — not device input)
 deck/device/<serial>/<event>         connected | disconnected | orientation | moved | faders
 deck/system/<event>                  start | stop | rev | binding-error | exec | crash-recovered
 daemon/<event>                       start | stop | reload        (daemon lifecycle namespace)
@@ -39,6 +43,22 @@ and the consumer model for them (placement matrix, reconnect handling, `/devices
 subscription) are specified in `docs/contracts/placement.md` §6/§7 (DS-133).
 
 `long`/`double` need hold/double timing and are synthesized later (DS-042).
+
+**LED/backlight aspects (DS-144).** A committed change on an LED-plane or backlight state
+path publishes a *topic* event **in addition to** the ordinary state event, so topic
+subscribers (bindings, `/preview/ws` `/deck/…` subscriptions) see it:
+
+| state path | topic | payload |
+|---|---|---|
+| `/controls/base/led` | `deck/control/base/led` | `{"control":"base","led":{…}}` |
+| `/controls/{knobs,faders,rollers}/<n>/led` | `deck/control/<kind>.<n>/led` | `{"control","index","led":{…}}` |
+| `/controls/keys/<n>/brightness` | `deck/control/keys.<n>/backlight` | `{"control","key","brightness":N}` |
+| `/controls/dial/brightness` | `deck/control/dial/backlight` | `{"control":"dial","brightness":N}` |
+
+Like every topic event they carry `rev: null` (the companion state event carries the
+commit's rev). `led` exists only on base/knobs/faders/rollers and `backlight` only on
+keys/dial, so e.g. `deck/control/dial/led` and `deck/control/base/backlight` are invalid
+topics.
 
 On the wire, a **topic subscription** is spelled with a leading `/` in the `subscribe`
 op's `path` (`{"op":"subscribe","path":"/deck/control/keys/*"}`); topic events arrive as

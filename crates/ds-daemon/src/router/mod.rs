@@ -187,6 +187,59 @@ pub fn device_event(serial: &str, event: &str, payload: Value) -> Event {
     Event::topic(topic, payload)
 }
 
+/// Map a committed state path to its `deck/control/<control>/<aspect>` topic event
+/// (DS-144). LED-plane and backlight paths publish their change as a topic **in addition
+/// to** the ordinary state event, so topic subscribers (bindings, `/preview/ws`
+/// `/deck/…` subscriptions) see LED/backlight changes:
+///
+/// | state path | topic | payload |
+/// |---|---|---|
+/// | `/controls/base/led` | `deck/control/base/led` | `{"control":"base","led":{…}}` |
+/// | `/controls/{knobs,faders,rollers}/<n>/led` | `deck/control/<kind>.<n>/led` | `{"control","index","led":{…}}` |
+/// | `/controls/keys/<n>/brightness` | `deck/control/keys.<n>/backlight` | `{"control","key","brightness":N}` |
+/// | `/controls/dial/brightness` | `deck/control/dial/backlight` | `{"control":"dial","brightness":N}` |
+///
+/// The event carries no `rev` (only state events do, actions.md §1); the state event for
+/// the same commit carries it. Returns `None` for every other path (and for out-of-range
+/// indices, which the state schema rejects anyway).
+pub fn control_aspect_event(path: &str, value: &Value) -> Option<Event> {
+    let segs: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    let (topic, payload) = match segs.as_slice() {
+        ["controls", "base", "led"] => (
+            "deck/control/base/led".to_string(),
+            json!({"control": "base", "led": value}),
+        ),
+        ["controls", kind @ ("knobs" | "faders" | "rollers"), n, "led"] => {
+            let control = format!("{kind}.{n}");
+            topics::validate_control(&control).ok()?;
+            let index: u64 = n.parse().ok()?;
+            (
+                format!("deck/control/{control}/led"),
+                json!({"control": control, "index": index, "led": value}),
+            )
+        }
+        ["controls", "keys", n, "brightness"] => {
+            let control = format!("keys.{n}");
+            topics::validate_control(&control).ok()?;
+            let key: u64 = n.parse().ok()?;
+            (
+                format!("deck/control/{control}/backlight"),
+                json!({"control": control, "key": key, "brightness": value}),
+            )
+        }
+        ["controls", "dial", "brightness"] => (
+            "deck/control/dial/backlight".to_string(),
+            json!({"control": "dial", "brightness": value}),
+        ),
+        _ => return None,
+    };
+    debug_assert!(
+        topics::validate_topic(&topic).is_ok(),
+        "bad aspect topic {topic}"
+    );
+    Some(Event::topic(topic, payload))
+}
+
 /// Decode device input reports into bus events. Tracks the previous key/fader state so
 /// the full-state `Input::Keys`/`Input::Faders` reports become per-control
 /// down/up/slide gestures (mh-protocol sends full state on every change).
@@ -452,6 +505,62 @@ mod tests {
         assert_eq!(evs[0].subject(), "deck/device/virtual-0002/orientation");
         assert_eq!(evs[0].wire()["payload"]["orientation"], "horizontal");
         topics::validate_topic(evs[0].subject()).unwrap();
+    }
+
+    #[test]
+    fn control_aspect_event_maps_led_and_backlight_paths() {
+        // base LED
+        let ev = control_aspect_event(
+            "/controls/base/led",
+            &json!({"mode": "static", "color": "#00ffcc", "brightness": 90}),
+        )
+        .unwrap();
+        assert_eq!(ev.subject(), "deck/control/base/led");
+        assert_eq!(ev.wire()["payload"]["control"], "base");
+        assert_eq!(ev.wire()["payload"]["led"]["color"], "#00ffcc");
+        assert!(ev.wire().get("rev").is_none(), "topic events carry no rev");
+        topics::validate_topic(ev.subject()).unwrap();
+        ds_ipc::message::validate_server_message(&ev.wire()).unwrap();
+        // indexed LED controls
+        let ev = control_aspect_event(
+            "/controls/knobs/2/led",
+            &json!({"mode": "rainbow", "color": "#000000", "brightness": 50}),
+        )
+        .unwrap();
+        assert_eq!(ev.subject(), "deck/control/knobs.2/led");
+        assert_eq!(ev.wire()["payload"]["index"], 2);
+        let ev = control_aspect_event(
+            "/controls/faders/4/led",
+            &json!({"mode": "static", "color": "#3366ff", "brightness": 70}),
+        )
+        .unwrap();
+        assert_eq!(ev.subject(), "deck/control/faders.4/led");
+        let ev = control_aspect_event("/controls/rollers/1/led", &json!({"color": "#ff00ff"}))
+            .unwrap();
+        assert_eq!(ev.subject(), "deck/control/rollers.1/led");
+        // backlight (screen brightness) paths
+        let ev = control_aspect_event("/controls/keys/3/brightness", &json!(42)).unwrap();
+        assert_eq!(ev.subject(), "deck/control/keys.3/backlight");
+        assert_eq!(ev.wire()["payload"]["key"], 3);
+        assert_eq!(ev.wire()["payload"]["brightness"], 42);
+        topics::validate_topic(ev.subject()).unwrap();
+        let ev = control_aspect_event("/controls/dial/brightness", &json!(66)).unwrap();
+        assert_eq!(ev.subject(), "deck/control/dial/backlight");
+        assert_eq!(ev.wire()["payload"]["brightness"], 66);
+        // everything else: no topic event
+        for other in [
+            "/controls/keys/3/image",
+            "/controls/keys/3/label",
+            "/controls/panel/image",
+            "/controls/dial/image",
+            "/controls/knobs/0/value",
+            "/controls/knobs/3/led",   // out of range: no topic
+            "/controls/keys/15/brightness",
+            "/controls/base/brightness",
+            "/settings/x",
+        ] {
+            assert!(control_aspect_event(other, &json!(1)).is_none(), "{other}");
+        }
     }
 
     #[test]

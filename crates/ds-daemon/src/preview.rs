@@ -24,7 +24,9 @@
 //!   `note` advertises the recommended subscriptions (DS-133): the `/devices` state path
 //!   (deck placement) and the `/deck/device/*` topic pattern
 //!   (`deck/device/<serial>/{connected,disconnected,orientation,moved}` — see
-//!   `docs/contracts/placement.md`).
+//!   `docs/contracts/placement.md`). DS-144: LED/backlight changes stream both as
+//!   `/controls` state events and as `deck/control/<control>/{led,backlight}` topic
+//!   events under `/deck/control/*`.
 //!
 //! Enablement: default-off. Started only when `ds-daemon run --preview` was given or
 //! `/policy/preview` was `true` at boot; `/policy/preview=false` disables it live
@@ -562,8 +564,12 @@ impl PreviewServer {
                 "note": "read-only debug surface: ops ping/get/subscribe/unsubscribe/frame; \
                          subscribe /devices (deck placement state) and /deck/device/* \
                          (deck/device/<serial>/{connected,disconnected,orientation,moved} \
-                         lifecycle events), or any other state path / topic pattern — \
-                         docs/contracts/preview.md §4 + docs/contracts/placement.md",
+                         lifecycle events), /controls for state events (LED/backlight \
+                         changes included) and /deck/control/* for the same controls as \
+                         topics — deck/control/<control>/<gesture> input plus the DS-144 \
+                         aspects deck/control/<control>/{led,backlight}; or any other state \
+                         path / topic pattern — docs/contracts/preview.md §4 + \
+                         docs/contracts/placement.md",
             }))
             .is_err()
         {

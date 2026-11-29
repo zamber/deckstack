@@ -86,6 +86,10 @@ device-lifecycle topic pattern `{"op":"subscribe","path":"/deck/device/*"}`
 `payload`, no `rev`). Payloads and the placement/reconnect model:
 `docs/contracts/placement.md` §6/§7. Any other state path (`/controls`, `/bindings`,
 `/plugins`, …) or topic root (`/deck/…`, `/app/…`, `/daemon/…`) subscribes the same way.
+**LED/backlight (DS-144):** subscribe `/controls` for the state events of
+`/controls/{base,knobs,faders,rollers}/led` and `/controls/{keys,dial}/brightness`, and/or
+`/deck/control/*` for the same changes as `deck/control/<control>/{led,backlight}` topic
+events (actions.md §1) — both stream live over `/preview/ws`.
 
 ## 5. Enablement (default-off)
 

@@ -48,6 +48,22 @@
     o[segs[segs.length - 1]] = value;
   }
 
+  // DS-144: map a deck/control/<control>/{led,backlight} topic to its state path and
+  // store the payload there (docs/contracts/actions.md §1 aspect table).
+  function applyAspectTopic(topic, payload) {
+    var s = segs(topic); // '/' and '.' both split
+    if (s.length < 4 || s[0] !== "deck" || s[1] !== "control") { return; }
+    var aspect = s[s.length - 1];
+    var controlSegs = s.slice(2, s.length - 1); // e.g. ["knobs","0"] or ["base"] or ["dial"]
+    if (aspect === "led" && payload && payload.led !== undefined) {
+      setPath(state, "/controls/" + controlSegs.join("/") + "/led", payload.led);
+    } else if (aspect === "backlight" && payload && payload.brightness !== undefined) {
+      var p = "/controls/" + controlSegs.join("/") + "/brightness";
+      if (controlSegs[0] === "dial") { p = "/controls/dial/brightness"; }
+      setPath(state, p, payload.brightness);
+    }
+  }
+
   function openWs() {
     var url = "ws://127.0.0.1:" + port + "/preview/ws?token=" + encodeURIComponent(token);
     ws = new WebSocket(url);
@@ -80,6 +96,10 @@
         if (msg.path && Object.prototype.hasOwnProperty.call(msg, "value")) {
           setPath(state, msg.path, msg.value);
         }
+        // DS-144: deck/control/<control>/{led,backlight} aspect topic events mirror the
+        // same change into state (the /controls state event carries it too; applying both
+        // is idempotent), so a consumer subscribed to /deck alone still updates.
+        if (msg.topic && msg.payload) { applyAspectTopic(msg.topic, msg.payload); }
         if (typeof msg.rev === "number") { state.rev = msg.rev; }
         if (msg.path && msg.path.indexOf("/devices") === 0) { onDevicesEvent(); return; }
         renderSoon();
@@ -155,6 +175,33 @@
     if (!c) { return null; }
     if (typeof c === "string") { return c; }
     return c.color || null;
+  }
+
+  // DS-144: effective LED visibility — mode "off" / brightness 0 means dark,
+  // otherwise opacity scales with brightness (0-100).
+  function ledOpacity(led) {
+    if (!led || typeof led !== "object") { return 0; }
+    var b = typeof led.brightness === "number" ? led.brightness : 100;
+    if (led.mode === "off" || b <= 0) { return 0; }
+    return Math.min(1, 0.25 + 0.75 * (b / 100));
+  }
+  // stroke/fill for an led value: the color, or the rainbow gradient in rainbow mode
+  function ledPaint(led) {
+    if (!led || typeof led !== "object") { return null; }
+    if (led.mode === "rainbow") { return "url(#ds-rainbow)"; }
+    return led.color || null;
+  }
+  function ledOn(led) { return ledOpacity(led) > 0; }
+  // module-wide keys backlight: the per-key brightness is one device-wide report,
+  // so the max across keys is the visible value
+  function keysBacklight(c) {
+    var ks = (c && c.keys) || {};
+    var m = 0;
+    Object.keys(ks).forEach(function (k) {
+      var b = ks[k] && typeof ks[k].brightness === "number" ? ks[k].brightness : 0;
+      if (b > m) { m = b; }
+    });
+    return m;
   }
 
   function rotSize(fp, rot) {
@@ -266,11 +313,16 @@
   // (faders/knobs/dial/rollers + their leds) or the placement matrix. Anything
   // else (panel images, bindings, plugin metadata, unrelated controls) skips
   // the whole rebuild, which is what forced a re-layout per event before.
+  // DS-144: the base LED and the keys backlight are drawn on the slab/keys
+  // module, so they join the signature too (key IMAGES still stay out — they
+  // arrive on the frame plane, not as state).
   var lastDeckSig = null;
   function deckSignature() {
     var c = state.controls || {};
     return devicesSignature() + "|" + baseOrientation() + "|" + Object.keys(MATRIX).length +
-      "|" + JSON.stringify([c.faders, c.knobs, c.dial, c.rollers]);
+      "|" + JSON.stringify([c.faders, c.knobs, c.dial, c.rollers]) +
+      "|base=" + JSON.stringify(c.base || null) +
+      "|keysbl=" + keysBacklight(c);
   }
 
   function renderDeck() {
@@ -334,6 +386,8 @@
     radgrad("ds-scr", 0.5, 0.4, 0.62, [[0, "#1a1524"], [1, "#050408"]]);
     radgrad("ds-dome", 0.42, 0.18, 0.75, [[0, "#ffffff", 0.2], [0.45, "#ffffff", 0.04], [1, "#ffffff", 0]]);
     radgrad("ds-vign", 0.5, 0.5, 0.72, [[0.62, "#000000", 0], [1, "#000000", 0.55]]);
+    // DS-144: rainbow LED mode paints a rainbow gradient instead of a solid color
+    lingrad("ds-rainbow", [[0, "#ff004c"], [0.2, "#ff8a00"], [0.4, "#ffee00"], [0.6, "#00d26a"], [0.8, "#0091ff"], [1, "#b300ff"]], 0, 0, 1, 1);
     // soft shadow filter for the static slab only (module caps use stacked
     // rects, so a moving cap never re-runs a blur)
     var filt = svgEl("filter", { id: "ds-soft", x: "-50%", y: "-50%", width: "200%", height: "200%" }, defs);
@@ -363,8 +417,25 @@
       }
     });
     var slab = svgEl("g", { "class": "base" }, svg);
+    // DS-144: base ring LED (/controls/base/led) — a soft glow under the slab plus a
+    // lit rim, opacity scaled by the LED brightness. Drawn first so it sits under
+    // everything else on the slab.
+    var baseLed = (state.controls && state.controls.base && state.controls.base.led) || null;
+    var basePaint = ledPaint(baseLed), baseOp = ledOpacity(baseLed);
+    if (basePaint && baseOp > 0) {
+      svgEl("rect", {
+        x: OX - 22, y: OY - 16, width: cols * U - GAP + 44, height: rows * U - GAP + 32, rx: 38,
+        fill: basePaint, opacity: 0.16 * baseOp, filter: "url(#ds-blur)", "class": "base-glow", "pointer-events": "none"
+      }, slab);
+    }
     svgEl("rect", { x: OX - 14, y: OY - 8, width: cols * U - GAP + 28, height: rows * U - GAP + 24, rx: 30, fill: "#000", opacity: 0.55, filter: "url(#ds-blur)" }, slab);
     svgEl("rect", { x: OX, y: OY, width: cols * U - GAP, height: rows * U - GAP, rx: 18, "class": "slab", fill: "url(#ds-board)" }, slab);
+    if (basePaint && baseOp > 0) {
+      svgEl("rect", {
+        x: OX + 1.5, y: OY + 1.5, width: cols * U - GAP - 3, height: rows * U - GAP - 3, rx: 16.5,
+        fill: "none", stroke: basePaint, "stroke-width": 2.2, opacity: 0.85 * baseOp, "class": "base-led-rim", "pointer-events": "none"
+      }, slab);
+    }
     svgEl("rect", { x: OX + 1.5, y: OY + 1.5, width: cols * U - GAP - 3, height: rows * U - GAP - 3, rx: 16.5, fill: "none", stroke: "rgba(255,255,255,0.4)", "stroke-width": 0.7 }, slab);
     for (var gy = 0; gy < rows; gy++) for (var gx = 0; gx < cols; gx++)
       svgEl("rect", { x: OX + gx * U, y: OY + gy * U, width: CELL, height: CELL, "class": "gridcell" }, slab);
@@ -464,6 +535,15 @@
       var KX0 = (w0 - KGRID_W) / 2;
       var PANEL_Y = (h0 - KPANEL_H) / 2, KY0 = PANEL_Y + KPANEL_M;
       var PLATE_Y = KY0 + 3 * KH + 2 * KGY + 12;
+      // DS-144: keys backlight (/controls/keys/<n>/brightness, one device-wide report)
+      // — soft warm glow behind the key panel, brighter with the backlight level.
+      var kbl = keysBacklight(c);
+      if (kbl > 0) {
+        svgEl("rect", {
+          x: KX0 - KPANEL_M - 7, y: PANEL_Y - 7, width: KGRID_W + 2 * KPANEL_M + 14, height: KPANEL_H + 14, rx: 12,
+          fill: "#ffedc9", opacity: 0.05 + 0.30 * (kbl / 100), filter: "url(#ds-soft)", "class": "bl-glow", "pointer-events": "none"
+        }, inner);
+      }
       recess(KX0 - KPANEL_M, PANEL_Y, KGRID_W + 2 * KPANEL_M, KPANEL_H, 8, "#0c0c0e");
       svgEl("rect", { x: KX0 - KPANEL_M + 1, y: PANEL_Y + 1, width: KGRID_W + 2 * KPANEL_M - 2, height: KPANEL_H - 2, rx: 7, fill: "url(#ds-matte)", "pointer-events": "none" }, inner);
       svgEl("rect", { x: KX0, y: PLATE_Y, width: KGRID_W, height: KPLATE_H, rx: 3, fill: "#0e0e11", stroke: "#000", "stroke-opacity": 0.85, "class": "plate" }, inner);
@@ -499,6 +579,12 @@
       var dv = c.dial && typeof c.dial.value === "number" ? c.dial.value : 0;
       var ang = -120 + (dv / 100) * 240;
       var dc = svgEl("g", { transform: "translate(100,100)" }, inner);
+      // DS-144: dial backlight (/controls/dial/brightness) — halo under the dial and a
+      // lit ring just outside the bezel, opacity scaled by the backlight level.
+      var dbl = c.dial && typeof c.dial.brightness === "number" ? c.dial.brightness : 0;
+      if (dbl > 0) {
+        svgEl("circle", { cx: 0, cy: 0, r: 92, fill: "#ffe9c4", opacity: 0.12 * (dbl / 100), filter: "url(#ds-soft)", "class": "led-halo bl-glow", "pointer-events": "none" }, dc);
+      }
       svgEl("circle", { cx: 0, cy: 3, r: 84, fill: "#000", opacity: 0.65, "class": "dial-shadow" }, dc);
       var turn = svgEl("g", { transform: "rotate(" + ang + ")" }, dc);
       svgEl("circle", { cx: 0, cy: 0, r: 83, fill: "url(#ds-knurl)", "class": "dial-knurl" }, turn);
@@ -507,6 +593,9 @@
       svgEl("rect", { x: -1.2, y: -83, width: 2.4, height: 6, rx: 1.2, fill: "#fff", opacity: 0.55, "class": "dial-notch" }, turn);
       svgEl("rect", { x: -1.5, y: -76, width: 3, height: 10, rx: 1.5, fill: "#e6edf3", opacity: 0.9, "class": "dial-tick" }, turn);
       svgEl("circle", { cx: 0, cy: 0, r: 76, fill: "url(#ds-bezel)", stroke: "#000", "stroke-opacity": 0.8, "stroke-width": 1, "class": "dial-bezel" }, dc);
+      if (dbl > 0) {
+        svgEl("circle", { cx: 0, cy: 0, r: 79.5, fill: "none", stroke: "#ffe9c4", "stroke-width": 2.6, opacity: 0.15 + 0.65 * (dbl / 100), "class": "led-ring dial-bl-ring", "pointer-events": "none" }, dc);
+      }
       svgEl("circle", { cx: 0, cy: 0, r: 52.5, fill: "#000", stroke: "#fff", "stroke-opacity": 0.08, "stroke-width": 1 }, dc);
       svgEl("circle", { cx: 0, cy: 0, r: 50, fill: "url(#ds-scr)", "class": "screen" }, dc);
       var dimg = takeImg() || svgEl("image", { "class": "frameshot" });
@@ -528,14 +617,15 @@
         var kv = typeof kc.value === "number" ? kc.value : 0;
         var ka = -120 + (kv / 100) * 240;
         var kx = KNOB_AT[k][0], ky = KNOB_AT[k][1];
-        var kfill = ledColor(kc.led) || kc.color || null;
+        // DS-144: ring paint = led color (rainbow mode → gradient), opacity by brightness
+        var kpaint = ledPaint(kc.led), kop = ledOpacity(kc.led);
         var kg2 = svgEl("g", { "class": "knob-well" }, inner);
         svgEl("circle", { cx: kx, cy: ky, r: 33, fill: "#08080a", "class": "well" }, kg2);
         svgEl("circle", { cx: kx, cy: ky, r: 29.5, fill: "none", stroke: "#1c1c21", "stroke-width": 2.2, "class": "well-ring" }, kg2);
-        if (kfill) {
-          svgEl("circle", { cx: kx, cy: ky, r: 42, fill: kfill, opacity: 0.18, "class": "led-halo" }, kg2);
-          svgEl("circle", { cx: kx, cy: ky, r: 29.5, fill: "none", stroke: kfill, "stroke-width": 5, opacity: 0.8, "class": "led-ring" }, kg2);
-          svgEl("circle", { cx: kx, cy: ky, r: 29.5, fill: "none", stroke: kfill, "stroke-width": 2.2, "class": "led-ring2" }, kg2);
+        if (kpaint && kop > 0) {
+          svgEl("circle", { cx: kx, cy: ky, r: 42, fill: kpaint, opacity: 0.18 * kop, "class": "led-halo" }, kg2);
+          svgEl("circle", { cx: kx, cy: ky, r: 29.5, fill: "none", stroke: kpaint, "stroke-width": 5, opacity: 0.8 * kop, "class": "led-ring" }, kg2);
+          svgEl("circle", { cx: kx, cy: ky, r: 29.5, fill: "none", stroke: kpaint, "stroke-width": 2.2, opacity: kop, "class": "led-ring2" }, kg2);
         }
         svgEl("circle", { cx: kx, cy: ky + 2.5, r: 26, fill: "#000", opacity: 0.7, "class": "knob-shadow" }, kg2);
         svgEl("circle", { cx: kx, cy: ky, r: 26, fill: "url(#ds-knurl)", "class": "knob" }, kg2);
@@ -558,12 +648,12 @@
         var cx = w0 * (0.5 + f) / 5;
         var fv = (fa[String(f)] && typeof fa[String(f)].value === "number") ? fa[String(f)].value : 50;
         var ty = bottom - (bottom - top) * fv / 100;
-        var ffill = ledColor(fa[String(f)] && fa[String(f)].led) || (fa[String(f)] && fa[String(f)].color) || null;
+        var fpaint = ledPaint(fa[String(f)] && fa[String(f)].led), fop = ledOpacity(fa[String(f)] && fa[String(f)].led);
         svgEl("rect", { x: cx - 3.5, y: top - 8, width: 7, height: bottom - top + 16, rx: 3.5, "class": "slot" }, inner);
-        if (ffill) {
+        if (fpaint && fop > 0) {
           var glowH = Math.max(0, bottom + 12 - ty - 6);
-          svgEl("rect", { x: cx - 6, y: ty + 6, width: 12, height: glowH, rx: 6, fill: ffill, opacity: 0.25, "class": "led-glow" }, inner);
-          svgEl("rect", { x: cx - 1.2, y: ty + 8, width: 2.4, height: Math.max(0, bottom + 10 - ty - 8), rx: 1.2, fill: ffill, opacity: 0.8, "class": "led-core" }, inner);
+          svgEl("rect", { x: cx - 6, y: ty + 6, width: 12, height: glowH, rx: 6, fill: fpaint, opacity: 0.25 * fop, "class": "led-glow" }, inner);
+          svgEl("rect", { x: cx - 1.2, y: ty + 8, width: 2.4, height: Math.max(0, bottom + 10 - ty - 8), rx: 1.2, fill: fpaint, opacity: 0.8 * fop, "class": "led-core" }, inner);
         }
         svgEl("rect", { x: cx - 24, y: ty - 13, width: 48, height: 31, rx: 12, fill: "#000", opacity: 0.15, "class": "cap-shadow" }, inner);
         svgEl("rect", { x: cx - 22.5, y: ty - 12, width: 45, height: 28.5, rx: 10.5, fill: "#000", opacity: 0.25, "class": "cap-shadow" }, inner);
@@ -592,9 +682,9 @@
         var ry = r2 === 0 ? 24 + capW2 + 2 : h0 / 2 + 9 + 2;
         var rh = (r2 === 0 ? h0 / 2 - 9 - 2 : h0 - 24 - capW2 - 2) - ry;
         var rw = w0 - 60, rx = 30;
-        var rfill = ledColor(rc.led) || rc.color || null;
+        var rpaint = ledPaint(rc.led), rop = ledOpacity(rc.led);
         var rattr = { x: rx, y: ry, width: rw, height: rh, rx: 4, "class": "roller" };
-        if (rfill) { rattr.fill = rfill; }
+        if (rpaint && rop > 0) { rattr.fill = rpaint; rattr.opacity = 0.35 + 0.65 * rop; }
         svgEl("rect", rattr, inner);
         for (var rib = 1; rib < 14; rib++) {
           var ryp = ry + 4 + rib * (rh - 8) / 14;
@@ -671,6 +761,8 @@
   }
 
   // ---- controls --------------------------------------------------------------
+  // DS-144: each control's topics now include its led/backlight aspect topic
+  // (deck/control/<control>/{led,backlight}) so bindings on those topics are shown.
   function controlList() {
     var c = state.controls || {};
     var list = [];
@@ -680,23 +772,39 @@
     if (c.panel) { add("/controls/panel", "panel", ["deck/control/panel", "deck/control/keys"], "panel"); }
     if (c.keys) {
       for (var i = 0; i <= 14; i++) {
-        if (c.keys[String(i)]) { add("/controls/keys/" + i, "key " + i, ["deck/control/keys/" + i], "key"); }
+        if (c.keys[String(i)]) { add("/controls/keys/" + i, "key " + i, ["deck/control/keys/" + i, "deck/control/keys/" + i + "/backlight"], "key"); }
       }
     }
-    if (c.dial) { add("/controls/dial", "dial", ["deck/control/dial"], "dial"); }
-    if (c.knobs) { for (var k = 0; k <= 2; k++) { if (c.knobs[String(k)]) { add("/controls/knobs/" + k, "knob " + k, ["deck/control/knobs/" + k], "knob"); } } }
-    if (c.faders) { for (var f = 0; f <= 4; f++) { if (c.faders[String(f)]) { add("/controls/faders/" + f, "fader " + f, ["deck/control/faders/" + f], "fader"); } } }
-    if (c.rollers) { for (var r = 0; r <= 1; r++) { if (c.rollers[String(r)]) { add("/controls/rollers/" + r, "roller " + r, ["deck/control/rollers/" + r], "roller"); } } }
-    if (c.base) { add("/controls/base", "base led", ["deck/control/base"], "base"); }
+    if (c.dial) { add("/controls/dial", "dial", ["deck/control/dial", "deck/control/dial/backlight"], "dial"); }
+    if (c.knobs) { for (var k = 0; k <= 2; k++) { if (c.knobs[String(k)]) { add("/controls/knobs/" + k, "knob " + k, ["deck/control/knobs/" + k, "deck/control/knobs/" + k + "/led"], "knob"); } } }
+    if (c.faders) { for (var f = 0; f <= 4; f++) { if (c.faders[String(f)]) { add("/controls/faders/" + f, "fader " + f, ["deck/control/faders/" + f, "deck/control/faders/" + f + "/led"], "fader"); } } }
+    if (c.rollers) { for (var r = 0; r <= 1; r++) { if (c.rollers[String(r)]) { add("/controls/rollers/" + r, "roller " + r, ["deck/control/rollers/" + r, "deck/control/rollers/" + r + "/led"], "roller"); } } }
+    if (c.base) { add("/controls/base", "base led", ["deck/control/base", "deck/control/base/led"], "base"); }
     return list;
   }
 
+  // DS-144: the light state each control tile draws (led object or backlight %) —
+  // part of the controls signature so a WS led/backlight event re-renders the tiles.
+  function ledSignature() {
+    var c = state.controls || {}, out = {};
+    if (c.base) { out.base = c.base.led || null; }
+    if (c.dial) { out.dial = { brightness: c.dial.brightness }; }
+    ["keys", "knobs", "faders", "rollers"].forEach(function (kind) {
+      var m = c[kind] || {};
+      Object.keys(m).forEach(function (k) {
+        var v = m[k] || {};
+        out[kind + "." + k] = kind === "keys" ? (typeof v.brightness === "number" ? v.brightness : null) : (v.led || null);
+      });
+    });
+    return JSON.stringify(out);
+  }
+
   // DS-131: the controls panel only depends on which controls exist + the
-  // selection, so it is skipped when neither changed.
+  // selection, so it is skipped when neither changed. DS-144: + the light state.
   var lastCtlSig = null;
   function controlsSignature() {
     return controlList().map(function (ctl) { return ctl.path; }).join(",") + "|" +
-      (selection && selection.type === "control" ? selection.path : "");
+      (selection && selection.type === "control" ? selection.path : "") + "|" + ledSignature();
   }
 
   function renderControls() {
@@ -715,10 +823,27 @@
       var h = ctl.shape === "panel" ? 120 : ctl.shape === "fader" ? 110 : ctl.shape === "dial" ? 64 : kh;
       if (x + w > W - 10) { x = 10; y += 130; }
       var g = svgEl("g", { "class": "ctl" + (selection && selection.type === "control" && selection.path === ctl.path ? " selected" : ""), "data-path": ctl.path }, svg);
+      // DS-144: light indicator on the tile — led ring for knob/dial/base, slot glow
+      // for faders, backlight dot for keys/panel, roller bar for rollers
+      var val = getPath(ctl.path) || {};
+      var led = val.led || null;
+      var bl = typeof val.brightness === "number" ? val.brightness : null;
+      var paint = ledPaint(led), op = ledOpacity(led);
       if (ctl.shape === "dial" || ctl.shape === "knob") {
         svgEl("circle", { cx: x + w / 2, cy: y + h / 2, r: Math.min(w, h) / 2 - 2 }, g);
+        if (paint && op > 0) {
+          svgEl("circle", { cx: x + w / 2, cy: y + h / 2, r: Math.min(w, h) / 2 - 2, fill: "none", stroke: paint, "stroke-width": 4, opacity: 0.85 * op, "class": "led-ring" }, g);
+        }
       } else {
         svgEl("rect", { x: x, y: y, width: w, height: h, rx: ctl.shape === "fader" ? 4 : 8 }, g);
+        if (paint && op > 0 && ctl.shape === "fader") {
+          svgEl("rect", { x: x + w / 2 - 2, y: y + h - 12, width: 4, height: 8, rx: 2, fill: paint, opacity: 0.85 * op, "class": "led-core" }, g);
+        } else if (paint && op > 0) {
+          svgEl("circle", { cx: x + w - 7, cy: y + 7, r: 3.4, fill: paint, opacity: 0.9 * op, "class": "led-halo" }, g);
+        }
+      }
+      if (bl !== null && (ctl.shape === "key" || ctl.shape === "panel" || ctl.shape === "dial")) {
+        svgEl("rect", { x: x + 4, y: y + h - 6, width: Math.max(0, (w - 8) * bl / 100), height: 3, rx: 1.5, fill: "#ffe9c4", opacity: 0.25 + 0.75 * bl / 100, "class": "bl-bar" }, g);
       }
       svgText(g, x + w / 2, y + h / 2 + 3, ctl.label, "label").setAttribute("text-anchor", "middle");
       g.addEventListener("click", function () { select({ type: "control", path: ctl.path }); });
@@ -825,6 +950,44 @@
     h.textContent = title;
     h.style.font = "12px ui-monospace, monospace";
     body.appendChild(h);
+    // DS-144: a light row for controls with led/backlight state — swatch with
+    // mode/color/brightness, or a backlight bar for keys/dial brightness.
+    if (selection.type === "control" && val && typeof val === "object") {
+      var led = val.led || null;
+      var bl = typeof val.brightness === "number" ? val.brightness : null;
+      if (led || bl !== null) {
+        var row = document.createElement("div");
+        row.className = "light-row";
+        if (led) {
+          var sw = document.createElement("span");
+          sw.className = "led-swatch";
+          var paint = led.mode === "rainbow"
+            ? "linear-gradient(90deg,#ff004c,#ff8a00,#ffee00,#00d26a,#0091ff,#b300ff)"
+            : (led.color || "#000");
+          sw.style.background = paint;
+          sw.style.opacity = String(ledOpacity(led));
+          row.appendChild(sw);
+          var lt = document.createElement("span");
+          lt.className = "hint";
+          lt.textContent = "led " + (led.mode || "?") + " " + (led.color || "—") +
+            " · brightness " + (typeof led.brightness === "number" ? led.brightness : "?") + "%";
+          row.appendChild(lt);
+        } else {
+          var bl2 = document.createElement("span");
+          bl2.className = "hint";
+          bl2.textContent = "backlight " + bl + "%";
+          row.appendChild(bl2);
+          var bar = document.createElement("div");
+          bar.className = "bl-bar-track";
+          var fill = document.createElement("div");
+          fill.className = "bl-bar";
+          fill.style.width = Math.max(0, Math.min(100, bl)) + "%";
+          bar.appendChild(fill);
+          row.appendChild(bar);
+        }
+        body.appendChild(row);
+      }
+    }
     var pre = document.createElement("pre");
     pre.textContent = JSON.stringify(val === undefined ? null : val, null, 1);
     body.appendChild(pre);

@@ -213,3 +213,14 @@ text { fill: var(--text); font-family: ui-monospace, monospace; }
 
 .deck-wrap { grid-column: 1 / -1; }
 .deck-wrap { min-width: 640px; }
+
+/* DS-144: live LED/backlight rendering — base slab glow + rim, screen backlight
+   glow/ring, control-tile indicators, inspector swatch + backlight bar */
+.base-glow { }
+.base-led-rim { }
+.bl-glow { }
+.dial-bl-ring { }
+.light-row { display: flex; align-items: center; gap: 8px; margin: 6px 0; flex-wrap: wrap; }
+.led-swatch { display: inline-block; width: 14px; height: 14px; border-radius: 50%; border: 1px solid rgba(255,255,255,0.35); }
+.bl-bar-track { width: 120px; height: 5px; border-radius: 3px; background: #23262e; overflow: hidden; }
+.bl-bar { height: 100%; background: #ffe9c4; border-radius: 3px; }

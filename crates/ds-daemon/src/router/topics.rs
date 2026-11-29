@@ -6,6 +6,9 @@
 //! ```text
 //! deck/control/<control>/<gesture>   control: keys.0 | dial | knobs.0 | faders.2 | rollers.1
 //!                                     gesture: down | up | long | double | rotate | slide | value
+//! deck/control/<control>/<aspect>    control: … | base;  aspect: led | backlight
+//!                                     (DS-144: state aspects published on committed
+//!                                     LED/backlight changes, not device input)
 //! deck/device/<serial>/<event>        connected | disconnected | orientation | faders
 //! deck/system/<event>                 start | stop | rev | binding-error | exec | crash-recovered
 //! daemon/<event>                      daemon lifecycle (start | stop | …) — the `daemon/*`
@@ -41,6 +44,19 @@ pub const TOPIC_ROOTS: [&str; 4] = ["deck", "app", "daemon", "plugin"];
 
 /// Gestures of `deck/control/<control>/<gesture>` (actions.md §1 + `value`).
 pub const GESTURES: [&str; 7] = ["down", "up", "long", "double", "rotate", "slide", "value"];
+
+/// State aspects of `deck/control/<control>/<aspect>` (DS-144): published by the state
+/// task when a committed change lands on an LED/backlight path — `led` for
+/// `/controls/{knobs,faders,rollers}/<n>/led` and `/controls/base/led`, `backlight` for
+/// `/controls/keys/<n>/brightness` and `/controls/dial/brightness`. They are topic events
+/// like any other (rev `null`), so topic subscribers — bindings, `/preview/ws` `/deck/…`
+/// subscriptions — see LED/backlight changes, not only `/controls` state-path subscribers.
+pub const ASPECTS: [&str; 2] = ["led", "backlight"];
+
+/// Whether `seg` is a valid final segment of `deck/control/<control>/…` (gesture or aspect).
+pub fn is_gesture_or_aspect(seg: &str) -> bool {
+    GESTURES.contains(&seg) || ASPECTS.contains(&seg)
+}
 
 /// Events of `deck/device/<serial>/<event>` (`moved` = DS-112 placement change: the module's
 /// (slot, orientation) identity key changed, e.g. a reseat in another connector).
@@ -189,7 +205,8 @@ pub struct ControlGesture {
 }
 
 /// Validate the control part of `deck/control/...`: `keys.N` (0-14), `dial`, `knobs.N`
-/// (0-2), `faders.N` (0-4), `rollers.N` (0-1) — actions.md §1, S8 ranges.
+/// (0-2), `faders.N` (0-4), `rollers.N` (0-1), `base` (no index — the base ring LED,
+/// DS-144) — actions.md §1, S8 ranges.
 pub fn validate_control(control: &str) -> Result<(), String> {
     let (kind, index) = match control.split_once('.') {
         Some((k, i)) => (k, Some(i)),
@@ -200,11 +217,11 @@ pub fn validate_control(control: &str) -> Result<(), String> {
         "knobs" => Some(2),
         "faders" => Some(4),
         "rollers" => Some(1),
-        "dial" => None,
+        "dial" | "base" => None,
         other => return Err(format!("unknown control kind '{other}' in {control:?}")),
     };
     match (kind, index) {
-        ("dial", None) => Ok(()),
+        ("dial" | "base", None) => Ok(()),
         (_, Some(i)) => match (i.parse::<u32>(), max) {
             (Ok(n), Some(m)) if n <= m => Ok(()),
             (Ok(n), Some(m)) => Err(format!(
@@ -295,7 +312,7 @@ pub fn validate_topic(topic: &str) -> Result<(), String> {
 
 /// Validate `deck/control/...` given the already-split segments: `[deck, control, <control
 /// segments…>, <gesture>]` where an indexed control contributes two segments
-/// (`keys` + `0`) and `dial` one.
+/// (`keys` + `0`) and `dial`/`base` one.
 fn validate_control_gesture(segs: &[String]) -> Result<(), String> {
     // segs[0] == "deck", segs[1] == "control"; the rest is <control…>/<gesture>.
     let rest = &segs[2..];
@@ -303,27 +320,40 @@ fn validate_control_gesture(segs: &[String]) -> Result<(), String> {
         return Err("deck/control needs <control>/<gesture>".to_string());
     }
     let (gesture, control_parts) = rest.split_last().unwrap();
-    if !GESTURES.contains(&gesture.as_str()) {
+    if !is_gesture_or_aspect(gesture) {
         return Err(format!("unknown gesture {gesture:?}"));
     }
     let control = control_parts.join(".");
+    // DS-144 aspects are kind-specific: `led` exists on base/knobs/faders/rollers,
+    // `backlight` (screen brightness) only on keys/dial.
+    if ASPECTS.contains(&gesture.as_str()) {
+        let kind = control_parts[0].as_str();
+        let kind_ok = match gesture.as_str() {
+            "led" => matches!(kind, "base" | "knobs" | "faders" | "rollers"),
+            "backlight" => matches!(kind, "keys" | "dial"),
+            _ => true,
+        };
+        if !kind_ok {
+            return Err(format!(
+                "aspect {gesture:?} does not exist on control kind {kind:?} in {segs:?}"
+            ));
+        }
+    }
     validate_control(&control)
 }
 
 /// Parse `deck/control/<control>/<gesture>` into its control and gesture (the control
-/// re-joined with `.`, e.g. `keys.0`). `None` for any other topic.
+/// re-joined with `.`, e.g. `keys.0`). `None` for any other topic or an invalid
+/// control/aspect combination (the same checks [`validate_control_gesture`] applies).
 pub fn parse_control_gesture(topic: &str) -> Option<ControlGesture> {
     let segs = segments(topic);
     if segs.len() < 4 || segs[0] != "deck" || segs[1] != "control" {
         return None;
     }
+    validate_control_gesture(&segs).ok()?;
     let (gesture, control_parts) = segs[2..].split_last()?;
-    let control = control_parts.join(".");
-    if validate_control(&control).is_err() || !GESTURES.contains(&gesture.as_str()) {
-        return None;
-    }
     Some(ControlGesture {
-        control,
+        control: control_parts.join("."),
         gesture: gesture.clone(),
     })
 }
@@ -384,6 +414,12 @@ mod tests {
             "deck/control/faders.4/slide",
             "deck/control/rollers.1/rotate",
             "deck/control/keys.3/value",
+            "deck/control/base/led",
+            "deck/control/knobs.0/led",
+            "deck/control/faders.4/led",
+            "deck/control/rollers.1/led",
+            "deck/control/keys.14/backlight",
+            "deck/control/dial/backlight",
             "deck/device/virtual-0102/connected",
             "deck/device/SN123/orientation",
             "deck/system/start",
@@ -406,6 +442,13 @@ mod tests {
             "deck/control/keys/x/down",
             "deck/control/pedal/down",
             "deck/control/keys.0/bogus",
+            "deck/control/keys.0/leds",
+            "deck/control/base/0/led",
+            "deck/control/base/backlight",
+            "deck/control/dial/led",
+            "deck/control/keys.0/led",
+            "deck/control/knobs.3/led",
+            "deck/control/keys.15/backlight",
             "deck/control/dial",
             "deck/device/onlyserial",
             "deck/device/s/bogus",
@@ -440,6 +483,8 @@ mod tests {
         assert!(validate_control("keys.14").is_ok());
         assert!(validate_control("keys.15").is_err());
         assert!(validate_control("dial").is_ok());
+        assert!(validate_control("base").is_ok());
+        assert!(validate_control("base.0").is_err());
         assert!(validate_control("knobs.2").is_ok());
         assert!(validate_control("knobs.3").is_err());
         assert!(validate_control("faders.4").is_ok());
@@ -447,5 +492,30 @@ mod tests {
         assert!(validate_control("rollers.2").is_err());
         assert!(validate_control("keys").is_err());
         assert!(validate_control("pedal.0").is_err());
+    }
+
+    #[test]
+    fn led_backlight_aspects_are_valid_final_segments() {
+        assert!(is_gesture_or_aspect("led"));
+        assert!(is_gesture_or_aspect("backlight"));
+        assert!(is_gesture_or_aspect("down"));
+        assert!(!is_gesture_or_aspect("leds"));
+        // the DS-144 aspect topics validate end-to-end
+        for ok in [
+            "deck/control/base/led",
+            "deck/control/knobs.2/led",
+            "deck/control/faders.0/led",
+            "deck/control/rollers.1/led",
+            "deck/control/keys.0/backlight",
+            "deck/control/dial/backlight",
+        ] {
+            assert!(validate_topic(ok).is_ok(), "{ok}: {:?}", validate_topic(ok));
+            let cg = parse_control_gesture(ok).unwrap();
+            assert!(ASPECTS.contains(&cg.gesture.as_str()), "{ok}");
+        }
+        // an aspect is not a gesture: input decode never produces it, and an out-of-range
+        // control still fails
+        assert!(parse_control_gesture("deck/control/knobs.3/led").is_none());
+        assert!(validate_topic("deck/control/keys.15/led").is_err());
     }
 }
