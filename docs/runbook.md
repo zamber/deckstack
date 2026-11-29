@@ -313,3 +313,56 @@ rm -rf $XDG_RUNTIME_DIR/deckstack        # sockets/pid/token; keeps nothing dura
 # then remove ~/.local/state/deckstack (the no-XDG fallback dir) if you used it:
 rm -rf ~/.local/state/deckstack
 ```
+
+## 17. Stormguard health watcher (DS-166)
+
+`tools/stormguard.py` watches for event storms and **reports only — it never restarts,
+stops or reloads any unit** (the DS-163 lesson, 2026-11-29 15:27–15:32 system-wide
+stall: watchers that react by restarting multiply storms). Full design:
+`docs/components/stormguard.md`.
+
+```sh
+python3 tools/stormguard.py --once       # one 10 s window, metrics JSON, read-only, no side effects
+python3 tools/stormguard.py --selftest   # offline self-test (fake sources), exit 0/1
+# as a user service:
+install -Dm755 tools/stormguard.py /usr/local/bin/stormguard
+install -Dm644 packaging/systemd/ds-stormguard.service.example ~/.config/systemd/user/ds-stormguard.service
+systemctl --user daemon-reload && systemctl --user enable --now ds-stormguard.service
+```
+
+Every 10 s it samples: (a) daemon event rate — control-socket subscribe to `/deck/*`,
+`/controls`, `/devices`, counting `event`+`dropped` lines (`get /telemetry/router`
+for `events_emitted`/`events_shed` once DS-163 lands); (b) journal lines/min of
+`deckstack.service`, `ds-antilight.service`, `salon-deck.service` (`journalctl --user
+-u … --since "10 seconds ago"`); (c) `os.getloadavg()`.
+
+| Threshold | Limit | Storm needs |
+|---|---|---|
+| daemon event rate | > 100 events/s | 2 consecutive windows |
+| journal rate per unit | > 600 lines/min | 2 consecutive windows |
+| load1 per CPU | > 2.0 | 2 consecutive windows |
+
+On a storm it emits ONE bus event (`deck/system/storm-detected`; falls back to
+`app/stormguard/storm-detected` while the daemon's closed `SYSTEM_EVENTS` list does
+not know the event yet), writes `$XDG_RUNTIME_DIR/deckstack/stormguard.json`
+(change-detected, ≤ 1 write/300 s), and logs ONE `ALERT` line (`journalctl --user -u
+ds-stormguard.service`). Missing daemon socket → `daemon.up=false`, never a crash.
+
+**On `…/storm-detected` — the checklist (a human decides; stormguard never acts):**
+
+1. `python3 tools/stormguard.py --once` — which metric breached and by how much;
+   read the metrics in `$XDG_RUNTIME_DIR/deckstack/stormguard.json`.
+2. Event-rate breach → find the chatty consumer: `ds watch /controls --ndjson` /
+   `ds watch /deck/* --ndjson` for 10 s and see which paths/topics dominate; check
+   for a **watcher loop** (a consumer whose own writes trigger its own subscription —
+   the deckstack-watchdog pattern). Stop the chatty consumer first
+   (`systemctl --user stop <consumer>.service`), not the daemon.
+3. Journal breach → which unit: `journalctl --user -u <unit> --since "2 min ago" | tail`;
+   then `journalctl --user --vacuum-time=3d` to reclaim journal space; the per-unit
+   `10-stormguard.conf` drop-ins (RateLimit) should already cap log volume.
+4. Load breach → `systemctl --user list-units --state=running` + `top -u $USER`;
+   check `NRestarts` on deckstack.service (`systemctl --user show deckstack.service -p NRestarts`)
+   for a restart loop before anything else.
+5. Only after the storm source is stopped: consider restarting the daemon
+   (§11). Never restart units *from* a watcher or as an automatic reaction.
+

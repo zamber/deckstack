@@ -1,0 +1,54 @@
+# ds-stormguard.service — systemd *user* unit for the DS-166 stormguard health watcher.
+#
+# Install:
+#   install -Dm755 tools/stormguard.py /usr/local/bin/stormguard
+#   install -Dm644 packaging/systemd/ds-stormguard.service.example \
+#     ~/.config/systemd/user/ds-stormguard.service
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now ds-stormguard.service
+#
+# Manual / one-shot use (no unit needed):
+#   stormguard --once        # one 10 s window, metrics JSON on stdout, no side effects
+#   stormguard --selftest    # offline self-test (fake sources), exit 0/1
+#
+# The watcher is REPORT-ONLY by design: it never restarts, stops or reloads any unit
+# (the DS-163 event-storm lesson, 2026-11-29 15:27-15:32: watchers that react by
+# restarting multiply storms). It samples the daemon control socket (read-only
+# subscribe/get), the journal (read-only) and load, and on a sustained threshold
+# breach it emits ONE bus alert and writes <runtime>/deckstack/stormguard.json.
+# See docs/components/stormguard.md and docs/runbook.md §17.
+#
+# The existing rate-limit drop-ins in ~/.config/systemd/user/*.service.d/10-stormguard.conf
+# (RUST_LOG=info + RateLimitIntervalSec/Burst on deckstack.service, ds-antilight.service,
+# salon-deck.service) stay as they are — they are the per-unit brake; this unit adds the
+# detector. Fold them into your packaging if you vendor units; do not remove them.
+
+[Unit]
+Description=deckstack stormguard health watcher (DS-166, report-only)
+After=deckstack.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/stormguard --window 10
+# the watcher itself must never become a restart loop:
+Restart=on-failure
+RestartSec=30s
+StartLimitIntervalSec=300
+StartLimitBurst=5
+# read-only by construction (control socket subscribe/get, journalctl, getloadavg);
+# no device or hardware access at all:
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%t/deckstack
+PrivateTmp=true
+RestrictAddressFamilies=AF_UNIX
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+UMask=0077
+
+[Install]
+WantedBy=default.target
