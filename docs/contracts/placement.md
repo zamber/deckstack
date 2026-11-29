@@ -296,7 +296,11 @@ and the `grid`/`base` fields always describe the orientation's own grid.
 
 **Topic `deck/device/<serial>/placement`** — emitted on `connected`, `moved`, a base
 orientation change, and whenever another module's move changes this module's solved
-placement. Payload:
+placement. **DS-163: emission is change-detected per serial** — the event goes out only
+when the payload (`kind`/`slot`/`placement`/`reason`) differs from the last one emitted
+for that serial, so an idle deck produces **zero** `placement` events and duplicate
+lifecycle events do not bump `rev` (the `/devices` entry is only re-committed when it
+actually changed). Payload:
 
 ```json
 {"kind": "knobs", "slot": "1-2-3",

@@ -124,6 +124,18 @@
             }
           },
           "additionalProperties": false
+        },
+        "router": {
+          "type": "object",
+          "description": "DS-163: non-durable event-bus storm-guard counters, sampled at 1 Hz. events_emitted counts all publish() calls; events_shed counts non-critical deck/* topic events dropped while a storm was active (state events with rev are never shed); storm_windows counts completed storm windows; samples counts telemetry samples written.",
+          "properties": {
+            "events_emitted": {"type": "integer", "minimum": 0},
+            "events_shed": {"type": "integer", "minimum": 0},
+            "storm_windows": {"type": "integer", "minimum": 0},
+            "samples": {"type": "integer", "minimum": 0},
+            "storm_active": {"type": "boolean"},
+            "sampled_at": {"type": "string", "format": "date-time"}
+          }
         }
       }
     },

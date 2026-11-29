@@ -32,7 +32,7 @@ use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::Pattern;
 
@@ -43,6 +43,118 @@ pub const SUBSCRIBER_QUEUE_CAP: usize = 1000;
 
 /// How long a drainer waits on its condvar before re-checking the stop flag.
 const DRAIN_POLL: Duration = Duration::from_millis(100);
+
+/// DS-163 storm-guard defaults: shed non-critical `deck/*` topic events when the bus rate
+/// exceeds [`STORM_THRESHOLD_PER_S`] events/s over a [`STORM_WINDOW`] sliding window,
+/// sustained for [`STORM_SUSTAINED`]. State events (carrying `rev`) are NEVER shed.
+pub const STORM_THRESHOLD_PER_S: f64 = 200.0;
+pub const STORM_WINDOW: Duration = Duration::from_secs(10);
+pub const STORM_SUSTAINED: Duration = Duration::from_secs(5);
+
+/// DS-163 storm-guard tunables (tests use small values).
+#[derive(Debug, Clone, Copy)]
+pub struct StormConfig {
+    pub threshold_per_s: f64,
+    pub window: Duration,
+    pub sustained: Duration,
+}
+
+impl Default for StormConfig {
+    fn default() -> Self {
+        Self {
+            threshold_per_s: STORM_THRESHOLD_PER_S,
+            window: STORM_WINDOW,
+            sustained: STORM_SUSTAINED,
+        }
+    }
+}
+
+/// DS-163 sliding-window rate guard state: timestamps of every publish() call inside the
+/// window, storm activation, and the counters behind `/telemetry/router`.
+#[derive(Debug)]
+struct StormGuard {
+    cfg: StormConfig,
+    stamps: VecDeque<Instant>,
+    storm_since: Option<Instant>,
+    active: bool,
+    /// All publish() calls seen (emitted + shed).
+    events_emitted: u64,
+    /// Sheddable events dropped while the storm was active.
+    events_shed: u64,
+    /// Completed storm windows.
+    storm_windows: u64,
+}
+
+impl StormGuard {
+    fn new(cfg: StormConfig) -> Self {
+        Self {
+            cfg,
+            stamps: VecDeque::new(),
+            storm_since: None,
+            active: false,
+            events_emitted: 0,
+            events_shed: 0,
+            storm_windows: 0,
+        }
+    }
+
+    /// Record one publish attempt; returns true when the event must be SHED (the storm
+    /// is active and the event is a non-critical topic event).
+    fn record(&mut self, ev: &Event, now: Instant) -> bool {
+        self.events_emitted += 1;
+        self.stamps.push_back(now);
+        while self
+            .stamps
+            .front()
+            .is_some_and(|t| now.duration_since(*t) > self.cfg.window)
+        {
+            self.stamps.pop_front();
+        }
+        let rate = self.stamps.len() as f64 / self.cfg.window.as_secs_f64().max(1e-9);
+        // State-path events carry a rev and are never shed; topic events under deck/
+        // without a rev are the sheddable class.
+        let sheddable = matches!(
+            ev,
+            Event::Topic { topic, rev, .. } if rev.is_none() && topic.starts_with("deck/")
+        );
+        if rate > self.cfg.threshold_per_s {
+            let since = *self.storm_since.get_or_insert(now);
+            if now.duration_since(since) >= self.cfg.sustained {
+                if !self.active {
+                    self.active = true;
+                    lifecycle::log(
+                        "warn",
+                        "ds-daemon::router",
+                        &format!(
+                            "event storm: {:.0} events/s over {:?} exceeds {:.0}/s sustained {:?} — \
+                             shedding non-critical deck/* topic events (state events with rev are never shed)",
+                            rate, self.cfg.window, self.cfg.threshold_per_s, self.cfg.sustained
+                        ),
+                    );
+                }
+                if sheddable {
+                    self.events_shed += 1;
+                    return true;
+                }
+            }
+        } else {
+            self.storm_since = None;
+            if self.active {
+                self.active = false;
+                self.storm_windows += 1;
+                lifecycle::log(
+                    "warn",
+                    "ds-daemon::router",
+                    &format!(
+                        "event storm window over: shed {} of {} events; {} storm window(s) so far",
+                        self.events_shed, self.events_emitted, self.storm_windows
+                    ),
+                );
+            }
+        }
+        false
+    }
+}
 
 /// One event on the bus: `{topic, ts_ms, payload, rev}` (actions.md §1).
 ///
@@ -279,6 +391,8 @@ struct Sub {
 struct BusInner {
     next_id: u64,
     subs: Vec<Sub>,
+    /// DS-163: the sliding-window storm guard (rate limit + shed counters).
+    guard: StormGuard,
 }
 
 /// The event bus. Cloneable handle; all clones share one subscriber set.
@@ -294,12 +408,18 @@ impl Default for Bus {
 }
 
 impl Bus {
-    /// A fresh, empty bus.
+    /// A fresh, empty bus with the default DS-163 storm guard.
     pub fn new() -> Self {
+        Self::with_storm_config(StormConfig::default())
+    }
+
+    /// A fresh bus with an explicit storm-guard config (tests use small windows).
+    pub fn with_storm_config(cfg: StormConfig) -> Self {
         Self {
             inner: Arc::new(Mutex::new(BusInner {
                 next_id: 1,
                 subs: Vec::new(),
+                guard: StormGuard::new(cfg),
             })),
         }
     }
@@ -377,13 +497,27 @@ impl Bus {
 
     /// Publish one event. Returns the number of subscribers it was enqueued for.
     /// Never blocks: only the bus lock and the per-subscriber queue locks are taken.
+    /// DS-163: while a storm is active (see [`StormConfig`]), non-critical `deck/*` topic
+    /// events are shed here (counted, one log per window) — state events with a `rev`
+    /// are always delivered.
     pub fn publish(&self, ev: Event) -> usize {
-        let inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap();
+        if inner.guard.record(&ev, Instant::now()) {
+            return 0; // shed by the storm guard
+        }
         for idx in dispatch_order(&inner.subs, &ev) {
             let sub = &inner.subs[idx];
             sub.queue.enqueue(ev.clone(), sub.id, &sub.wire);
         }
         inner.subs.iter().filter(|s| s.pattern.matches(&ev)).count()
+    }
+
+    /// DS-163 storm-guard counters for `/telemetry/router`:
+    /// `(events_emitted, events_shed, storm_windows, active)`.
+    pub fn storm_stats(&self) -> (u64, u64, u64, bool) {
+        let inner = self.inner.lock().unwrap();
+        let g = &inner.guard;
+        (g.events_emitted, g.events_shed, g.storm_windows, g.active)
     }
 
     /// Number of live subscriptions.
@@ -501,6 +635,110 @@ mod tests {
 
     fn recv_timeout(rx: &std::sync::mpsc::Receiver<Value>) -> Option<Value> {
         rx.recv_timeout(Duration::from_secs(2)).ok()
+    }
+
+    #[test]
+    fn ds163_storm_guard_sheds_deck_topic_events_but_never_state_events() {
+        // small guard: 50 events/s over a 1 s window, sustained 300 ms
+        let bus = Bus::with_storm_config(StormConfig {
+            threshold_per_s: 50.0,
+            window: Duration::from_secs(1),
+            sustained: Duration::from_millis(300),
+        });
+        let (sink, rx) = recording_sink();
+        bus.subscribe(topic_pattern("deck/*"), None, "deck/*".into(), sink.clone());
+        let (sink_s, rx_s) = recording_sink();
+        bus.subscribe(state_pattern("/controls"), None, "/controls".into(), sink_s);
+
+        // below the threshold: everything is delivered
+        let mut topic_published = 0u64;
+        for i in 0..20 {
+            bus.publish(Event::topic("deck/control/keys.0/down", json!({"i": i})));
+            topic_published += 1;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        let mut delivered = 0;
+        while recv_timeout(&rx).is_some() {
+            delivered += 1;
+        }
+        assert_eq!(delivered, 20, "below threshold nothing is shed");
+        assert_eq!(bus.storm_stats().1, 0);
+
+        // a synthetic burst: 400 deck/* topic events in well under the window
+        for i in 0..400 {
+            bus.publish(Event::topic("deck/device/s/placement", json!({"i": i})));
+            topic_published += 1;
+        }
+        // state events interleaved in the same burst must NEVER be shed
+        for i in 0..50 {
+            bus.publish(Event::state(
+                "/controls/keys/0/image",
+                json!({"i": i}),
+                None,
+                100 + i,
+            ));
+        }
+        // keep the rate above the threshold past the sustained window
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(500) {
+            for i in 0..50 {
+                bus.publish(Event::topic("deck/control/knobs.0/rotate", json!({"i": i})));
+                topic_published += 1;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let (emitted, shed, windows, active) = bus.storm_stats();
+        assert!(active, "storm must be active: {emitted} {shed} {windows}");
+        assert!(shed > 0, "deck/* topic events were shed: {emitted} {shed}");
+        assert!(emitted >= topic_published + 50, "{emitted}");
+
+        // the state events were all delivered despite the storm
+        let mut state_delivered = 0;
+        while recv_timeout(&rx_s).is_some() {
+            state_delivered += 1;
+        }
+        assert_eq!(
+            state_delivered, 50,
+            "state events (with rev) are never shed"
+        );
+        // topic events: delivered + shed == published (some got through before the storm
+        // activated, the rest were shed)
+        let mut topic_delivered = 0u64;
+        while recv_timeout(&rx).is_some() {
+            topic_delivered += 1;
+        }
+        // (the first 20 pre-storm events were drained into `delivered` above)
+        assert_eq!(
+            topic_delivered + shed + delivered,
+            topic_published,
+            "delivered + shed == published exactly"
+        );
+        assert!(
+            topic_delivered >= 20,
+            "the pre-storm events all got through"
+        );
+
+        // let the rate fall below the threshold: the window closes (windows += 1)
+        std::thread::sleep(Duration::from_millis(1200));
+        bus.publish(Event::topic("deck/system/rev", json!({})));
+        let (emitted2, shed2, windows2, active2) = bus.storm_stats();
+        assert!(!active2, "storm ended");
+        assert_eq!(windows2, windows + 1, "one completed window counted");
+        assert_eq!(shed2, shed, "no shedding after the storm ended");
+        let _ = emitted2;
+    }
+
+    #[test]
+    fn ds163_storm_guard_defaults_match_the_contract() {
+        assert_eq!(STORM_THRESHOLD_PER_S, 200.0);
+        assert_eq!(STORM_WINDOW, Duration::from_secs(10));
+        assert_eq!(STORM_SUSTAINED, Duration::from_secs(5));
+        let bus = Bus::new();
+        assert_eq!(bus.storm_stats(), (0, 0, 0, false));
+        // a single event is never shed
+        let n = bus.publish(Event::topic("deck/device/x/connected", json!({})));
+        assert_eq!(n, 0, "no subscribers, but not shed either");
+        assert_eq!(bus.storm_stats().1, 0);
     }
 
     #[test]
@@ -702,6 +940,7 @@ mod tests {
                 conn_id: None,
                 queue: q.clone(),
             }],
+            guard: StormGuard::new(StormConfig::default()),
         }));
         let bus = Bus { inner };
         Bus::spawn_drainer(bus.inner.clone(), 9, q, sink, "/app/*".into());

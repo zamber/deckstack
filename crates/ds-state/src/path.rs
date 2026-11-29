@@ -217,7 +217,8 @@ impl Path {
     }
 
     /// Write-side validation for the telemetry plane: `/telemetry`,
-    /// `/telemetry/streams[/<target>]`, `/telemetry/frames[/<target>]` (DS-154) and below.
+    /// `/telemetry/streams[/<target>]`, `/telemetry/frames[/<target>]` (DS-154),
+    /// `/telemetry/router` (DS-163) and below.
     pub fn validate_telemetry_write(&self) -> Result<()> {
         if !self.is_telemetry() {
             return Err(path_err(
@@ -239,6 +240,7 @@ impl Path {
                 }
                 Ok(())
             }
+            "router" => Ok(()), // /telemetry/router (DS-163 storm guard counters)
             other => Err(path_err(format!(
                 "unknown telemetry path '/telemetry/{other}'"
             ))),

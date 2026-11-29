@@ -49,10 +49,52 @@ pub mod steps;
 pub mod topics;
 pub mod when;
 
-pub use bus::{Bus, Event, FnSink, IpcSink, Sink, SUBSCRIBER_QUEUE_CAP};
+pub use bus::{Bus, Event, FnSink, IpcSink, Sink, StormConfig, SUBSCRIBER_QUEUE_CAP};
 pub use steps::{step_metrics, BINDING_ERROR_TOPIC, MAX_EMIT_DEPTH, STEP_BUDGET};
 pub use topics::TopicPattern;
 pub use when::eval_when;
+
+/// DS-163: spawn the `/telemetry/router` sampler — every second, write the storm-guard
+/// counters (`events_emitted`, `events_shed`, `storm_windows`, `samples`, `sampled_at`)
+/// through `Store::set_telemetry` (non-durable, no rev, S1).
+pub fn spawn_router_telemetry(
+    bus: Bus,
+    store: std::sync::Arc<ds_state::Store>,
+    shutdown: crate::lifecycle::Shutdown,
+) -> std::thread::JoinHandle<()> {
+    std::thread::Builder::new()
+        .name("ds-router-telemetry".into())
+        .spawn(move || {
+            let mut samples = 0u64;
+            loop {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+                while std::time::Instant::now() < deadline {
+                    if shutdown.get() {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                let (emitted, shed, windows, active) = bus.storm_stats();
+                samples += 1;
+                let value = json!({
+                    "events_emitted": emitted,
+                    "events_shed": shed,
+                    "storm_windows": windows,
+                    "samples": samples,
+                    "storm_active": active,
+                    "sampled_at": crate::lifecycle::rfc3339_utc(crate::lifecycle::now_secs()),
+                });
+                if let Err(e) = store.set_telemetry("/telemetry/router", value) {
+                    crate::lifecycle::log(
+                        "warn",
+                        "ds-daemon::router",
+                        &format!("telemetry sample for /telemetry/router failed: {e}"),
+                    );
+                }
+            }
+        })
+        .expect("spawn router telemetry thread")
+}
 
 use crate::state::StateHandle;
 use ds_ipc::error::{ErrorCode, IpcError};
@@ -262,6 +304,11 @@ pub fn control_aspect_event(path: &str, value: &Value) -> Option<Event> {
 pub struct InputDecoder {
     prev_keys: [bool; 15],
     prev_faders: [u8; 5],
+    // DS-163: the tilt switch heartbeats an orientation report ~2/s on hardware; a
+    // duplicate report (same orientation as the last one decoded) produces NO event, so
+    // an idle deck emits zero orientation events. A fresh decoder (reconnect) emits the
+    // first report again, so consumers always learn the orientation after a reconnect.
+    prev_orientation: Option<Orientation>,
 }
 
 impl Default for InputDecoder {
@@ -271,11 +318,12 @@ impl Default for InputDecoder {
 }
 
 impl InputDecoder {
-    /// A fresh decoder (previous state: nothing pressed, faders 0).
+    /// A fresh decoder (previous state: nothing pressed, faders 0, no orientation seen).
     pub fn new() -> Self {
         Self {
             prev_keys: [false; 15],
             prev_faders: [0; 5],
+            prev_orientation: None,
         }
     }
 
@@ -335,14 +383,22 @@ impl InputDecoder {
                     json!({"control": "dial", "pressed": pressed}),
                 )]
             }
-            Input::Orientation(o) => vec![device_event(
-                &module.serial,
-                "orientation",
-                json!({"orientation": match o {
-                    Orientation::Horizontal => "horizontal",
-                    Orientation::Vertical => "vertical",
-                }}),
-            )],
+            Input::Orientation(o) => {
+                // DS-163: change-detected — a heartbeat report repeating the last
+                // orientation is not an event.
+                if self.prev_orientation == Some(*o) {
+                    return Vec::new();
+                }
+                self.prev_orientation = Some(*o);
+                vec![device_event(
+                    &module.serial,
+                    "orientation",
+                    json!({"orientation": match o {
+                        Orientation::Horizontal => "horizontal",
+                        Orientation::Vertical => "vertical",
+                    }}),
+                )]
+            }
             Input::Unknown { tag, payload } => {
                 let _ = (tag, payload);
                 Vec::new()
@@ -505,6 +561,40 @@ mod tests {
         assert_eq!(evs[0].subject(), "deck/device/virtual-0002/orientation");
         assert_eq!(evs[0].wire()["payload"]["orientation"], "horizontal");
         topics::validate_topic(evs[0].subject()).unwrap();
+    }
+
+    #[test]
+    fn ds163_duplicate_orientation_heartbeat_produces_no_event() {
+        let mut d = InputDecoder::new();
+        let base = ModuleId {
+            kind: ModuleKind::Base,
+            serial: "virtual-0002".into(),
+        };
+        // first report always emits (fresh decoder = post-reconnect state recovery)
+        assert_eq!(
+            d.decode(&base, &Input::Orientation(Orientation::Horizontal))
+                .len(),
+            1
+        );
+        // tilt-switch heartbeat ~2/s with an unchanged value: no events
+        for _ in 0..10 {
+            assert!(
+                d.decode(&base, &Input::Orientation(Orientation::Horizontal))
+                    .is_empty(),
+                "duplicate orientation report must not produce an event"
+            );
+        }
+        // an actual rotation emits exactly one event
+        assert_eq!(
+            d.decode(&base, &Input::Orientation(Orientation::Vertical))
+                .len(),
+            1
+        );
+        assert!(
+            d.decode(&base, &Input::Orientation(Orientation::Vertical))
+                .is_empty(),
+            "vertical heartbeat must not produce an event either"
+        );
     }
 
     #[test]

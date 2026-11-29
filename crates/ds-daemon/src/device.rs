@@ -648,6 +648,80 @@ const RESCAN_BUSY: Duration = Duration::from_secs(1);
 /// Wait before re-opening after the device went away (the replug budget is ≤ 5 s end to end).
 const RESCAN_DOWN: Duration = Duration::from_millis(500);
 
+/// DS-163 flap damping: a disconnect→connect of the same serial within this window is one
+/// flap of one episode.
+const FLAP_WINDOW: Duration = Duration::from_secs(10);
+/// DS-163: minimum rescan interval while flapping (spec: min 2 s between rescans).
+const FLAP_MIN_RESCAN: Duration = Duration::from_secs(2);
+/// DS-163: cap of the rescan backoff while flapping (exponential to 10 s).
+const FLAP_MAX_RESCAN: Duration = Duration::from_secs(10);
+
+/// DS-163: per-serial flap tracking for rescan damping. A `disconnected`→`connected`
+/// cycle of one serial inside [`FLAP_WINDOW`] counts as one flap; while any serial is
+/// flapping, the connected-loop rescan interval backs off from [`FLAP_MIN_RESCAN`]
+/// exponentially to [`FLAP_MAX_RESCAN`] (and the episode is logged at most once).
+#[derive(Debug, Default)]
+struct FlapTracker {
+    last_gone: HashMap<String, Instant>,
+    flaps: HashMap<String, u32>,
+    episode_logged: HashSet<String>,
+}
+
+impl FlapTracker {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn on_gone(&mut self, serial: &str, now: Instant) {
+        self.last_gone.insert(serial.to_string(), now);
+    }
+
+    /// A connect of `serial`: returns the flap count of the ongoing episode when this
+    /// connect completes a flap (the serial went away within [`FLAP_WINDOW`]).
+    fn on_connect(&mut self, serial: &str, now: Instant) -> Option<u32> {
+        let gone = *self.last_gone.get(serial)?;
+        if now.duration_since(gone) > FLAP_WINDOW {
+            // the episode cooled down: start over
+            self.flaps.insert(serial.to_string(), 0);
+            self.episode_logged.remove(serial);
+            return None;
+        }
+        let c = self.flaps.entry(serial.to_string()).or_insert(0);
+        *c += 1;
+        Some(*c)
+    }
+
+    /// The rescan interval while flapping: `RESCAN_BUSY` normally,
+    /// `FLAP_MIN_RESCAN * 2^(flaps-1)` (capped at [`FLAP_MAX_RESCAN`]) during an episode.
+    fn rescan_interval(&self, now: Instant) -> Duration {
+        let max_flaps = self
+            .flaps
+            .iter()
+            .filter(|(s, _)| {
+                self.last_gone
+                    .get(*s)
+                    .is_some_and(|g| now.duration_since(*g) <= FLAP_WINDOW)
+            })
+            .map(|(_, c)| *c)
+            .max()
+            .unwrap_or(0);
+        if max_flaps == 0 {
+            RESCAN_BUSY
+        } else {
+            let shift = (max_flaps - 1).min(8);
+            FLAP_MIN_RESCAN
+                .checked_mul(1u32.checked_shl(shift).unwrap_or(u32::MAX))
+                .unwrap_or(FLAP_MAX_RESCAN)
+                .min(FLAP_MAX_RESCAN)
+        }
+    }
+
+    /// Whether this connect opened a new flap episode (for the once-per-episode log).
+    fn episode_open(&mut self, serial: &str) -> bool {
+        self.episode_logged.insert(serial.to_string())
+    }
+}
+
 /// DS-134: the deck set of one hid enumeration — the `(serial, slot)` identity of every
 /// attached module. The connected-loop rescan compares the live enumeration against the
 /// set recorded at connect; a module re-attached (hot-plugged) after the connect is not
@@ -923,6 +997,8 @@ struct LoopState<'a> {
     reconnect_now: bool,
     limits: &'a RateLimits,
     led: &'a crate::led::LedLane,
+    /// DS-163: the current rescan interval (flap-damped; [`RESCAN_BUSY`] when idle).
+    rescan_interval: Duration,
 }
 
 /// The connected loop: pushes (hot path), device events, and the DS-112 placement rescan.
@@ -933,7 +1009,7 @@ fn service_connected(transport: &Arc<dyn Transport>, ids: &[ModuleId], st: &mut 
     let bus = st.bus;
     let limits = st.limits;
     let led = st.led;
-    let mut next_rescan = Instant::now() + RESCAN_BUSY;
+    let mut next_rescan = Instant::now() + st.rescan_interval;
     loop {
         if shutdown.get() {
             return false;
@@ -962,9 +1038,11 @@ fn service_connected(transport: &Arc<dyn Transport>, ids: &[ModuleId], st: &mut 
                     }
                     // DS-112: the base orientation is part of the identity key
                     // (slot, orientation); a rotation re-keys every module's position.
+                    let mut orientation_changed = false;
                     if let ds_protocol::Input::Orientation(o) = input {
                         if o != *st.orientation {
                             *st.orientation = o;
+                            orientation_changed = true;
                             lifecycle::log(
                                 "info",
                                 "ds-daemon::device",
@@ -972,14 +1050,20 @@ fn service_connected(transport: &Arc<dyn Transport>, ids: &[ModuleId], st: &mut 
                             );
                         }
                     }
-                    lifecycle::log(
-                        "info",
-                        "ds-daemon::device",
-                        &format!(
-                            "input from {:?} ({}): {:?} -> {n} bus event(s)",
-                            module.kind, module.serial, input
-                        ),
-                    );
+                    // DS-163: per-input logging is change-detected — the tilt switch
+                    // heartbeats ~2 orientation reports/s on hardware and each used to
+                    // log one line (the 2026-11-29 storm's 120-240 lines/min). Inputs
+                    // that produced no bus event and changed nothing are not logged.
+                    if n > 0 || orientation_changed {
+                        lifecycle::log(
+                            "info",
+                            "ds-daemon::device",
+                            &format!(
+                                "input from {:?} ({}): {:?} -> {n} bus event(s)",
+                                module.kind, module.serial, input
+                            ),
+                        );
+                    }
                 }
                 Ok(DeviceEvent::Disconnected) => {
                     lifecycle::log("warn", "ds-daemon::device", "device disconnected");
@@ -996,7 +1080,9 @@ fn service_connected(transport: &Arc<dyn Transport>, ids: &[ModuleId], st: &mut 
         // re-linked to its logical position — re-handshake + full re-push, idempotent.
         let now = Instant::now();
         if now >= next_rescan {
-            next_rescan = now + RESCAN_BUSY;
+            // DS-163: flap-damped rescan interval (≥ 2 s, exponential to 10 s while a
+            // serial is flapping)
+            next_rescan = now + st.rescan_interval;
             // DS-134: enumerate the attached hid modules and compare with the deck set
             // recorded at connect. A module re-attached (hot-plugged) after the connect
             // is NOT open on this transport — without this comparison the rescan never
@@ -1187,6 +1273,8 @@ fn run_loop(
     };
     // DS-023/DS-112 reconnect loop: open + handshake + re-push, and rescan until the device
     // comes back (replug budget ≤ 5 s end to end).
+    // DS-163: per-serial flap tracking damps the rescan while a device flaps.
+    let mut flaps = FlapTracker::new();
     'reconnect: loop {
         if shutdown.get() {
             break;
@@ -1207,6 +1295,26 @@ fn run_loop(
             }
             continue 'reconnect;
         };
+        // DS-163: a connect within FLAP_WINDOW of a disconnect of the same serial is a
+        // flap — log at most once per episode and back the rescan off exponentially.
+        let now = Instant::now();
+        for id in &conn.ids {
+            if let Some(count) = flaps.on_connect(&id.serial, now) {
+                let interval = flaps.rescan_interval(now);
+                if flaps.episode_open(&id.serial) {
+                    lifecycle::log(
+                        "warn",
+                        "ds-daemon::device",
+                        &format!(
+                            "flap episode: {} reconnected within {:?} of a disconnect (flap #{count}); \
+                             rescan interval backed off to {:?}",
+                            id.serial, FLAP_WINDOW, interval
+                        ),
+                    );
+                }
+            }
+        }
+        let rescan_interval = flaps.rescan_interval(now);
         let transport = conn.transport.clone();
         let ids = conn.ids.clone();
         let mut st = LoopState {
@@ -1221,14 +1329,17 @@ fn run_loop(
             reconnect_now: false,
             limits: &limits,
             led: &led,
+            rescan_interval,
         };
         let gone = service_connected(&transport, &ids, &mut st);
         // The device went away (or shutdown): publish disconnected per module, detach the
         // transport, close, and rescan (fast first — the replug budget is ≤ 5 s).
         if !shutdown.get() {
             *status.lock().unwrap() = Some("disconnected".to_string());
+            let now = Instant::now();
             for kind in ModuleKind::ALL {
                 if let Some(id) = transport.module_id(kind) {
+                    flaps.on_gone(&id.serial, now);
                     bus.publish(router::device_event(
                         &id.serial,
                         "disconnected",
@@ -1272,6 +1383,10 @@ pub fn spawn_registrar(
         dirty: Mutex::new(std::collections::HashSet::new()),
         cv: std::sync::Condvar::new(),
         ever_committed: AtomicU64::new(0),
+        // DS-163: the last placement payload actually EMITTED per serial — a
+        // deck/device/<serial>/placement event goes out only when the payload changed
+        // since the last emission (idle deck => zero placement events).
+        last_emitted: Mutex::new(HashMap::new()),
     });
     let shared2 = Arc::clone(&shared);
     let shared3 = Arc::clone(&shared);
@@ -1300,17 +1415,26 @@ pub fn spawn_registrar(
         let mut map = shared2.entries.lock().unwrap();
         // The base orientation is deck-wide: a rotation re-keys every module's
         // (slot, orientation) identity, so an orientation event flips every entry.
+        // DS-163: change-detected — an entry whose orientation already equals the new
+        // value is not touched (no dirty mark, no rev bump from duplicate events).
         let deck_wide = event == "orientation";
+        let mut orientation_changed = false;
         if deck_wide {
             if let Some(v) = payload.get("orientation") {
                 for e in map.values_mut() {
-                    e["orientation"] = v.clone();
+                    if e.get("orientation") != Some(v) {
+                        e["orientation"] = v.clone();
+                        orientation_changed = true;
+                    }
                 }
             }
         }
         let entry = map
             .entry(serial.to_string())
             .or_insert_with(|| serde_json::json!({}));
+        // DS-163: change-detect the entry mutation itself (duplicate events must not
+        // dirty the entry and bump rev).
+        let entry_before = entry.clone();
         match event {
             "connected" | "moved" => {
                 for f in ["kind", "pid", "slot", "position", "orientation"] {
@@ -1331,30 +1455,38 @@ pub fn spawn_registrar(
             }
             _ => {}
         }
-        // DS-149: on any placement-relevant lifecycle event, re-solve the whole deck
-        // (ds-device owns the solver + matrix) and attach `placement`/`placement_reason`
+        let entry_changed = entry_before != *entry;
+        // (NLL ends the `entry` borrow here, so `map` can be borrowed mutably below)
+        // DS-149 + DS-163: on any placement-relevant lifecycle event, re-solve the whole
+        // deck (ds-device owns the solver + matrix) and attach `placement`/`placement_reason`
         // to every entry; collect the per-device placement events to publish once the
-        // locks are dropped.
+        // locks are dropped. DS-163: emission is change-detected per serial against
+        // `last_emitted`, so a rescan that changes nothing republishes nothing.
         let mut placement_events: Vec<(String, Value)> = Vec::new();
         let mut placement_dirty: Vec<String> = Vec::new();
         if matches!(
             event,
             "connected" | "moved" | "orientation" | "disconnected"
         ) {
+            let mut last_emitted = shared2.last_emitted.lock().unwrap();
             apply_placement(
                 &mut map,
-                serial,
+                &mut last_emitted,
                 &mut placement_events,
                 &mut placement_dirty,
             );
         }
-        // mark dirty (an orientation event re-keys the whole deck)
+        // mark dirty (an orientation event re-keys the whole deck — but only when the
+        // orientation value actually changed, DS-163)
         let mut dirty = shared2.dirty.lock().unwrap();
-        if deck_wide {
+        if deck_wide && orientation_changed {
             for s in map.keys() {
                 dirty.insert(s.clone());
             }
-        } else {
+        }
+        // DS-163: dirty only on an actual change — a duplicate event (entry unchanged,
+        // deck-wide orientation that did not flip anything) must not bump rev.
+        if entry_changed || (deck_wide && orientation_changed) {
             dirty.insert(serial.to_string());
         }
         for s in placement_dirty {
@@ -1433,15 +1565,15 @@ pub fn spawn_registrar(
     (thread, shared)
 }
 
-/// DS-149: solve the whole deck with the ds-device solver and attach
+/// DS-149 + DS-163: solve the whole deck with the ds-device solver and attach
 /// `placement`/`placement_reason` to every `/devices` entry in `map`. The base MCU and
 /// disconnected entries get `placement: null` plus a known reason. `events` collects the
-/// `deck/device/<serial>/placement` payloads to publish for every entry whose placement
-/// changed, plus the `trigger` serial (connected/moved/orientation/disconnected always
-/// republish their own placement); `dirty` collects the serials whose entry changed.
+/// `deck/device/<serial>/placement` payloads to publish for every entry whose payload
+/// differs from the last one EMITTED for that serial (`last_emitted` — change-detected, so
+/// an unchanged rescan emits nothing); `dirty` collects the serials whose entry changed.
 fn apply_placement(
     map: &mut HashMap<String, Value>,
-    trigger: &str,
+    last_emitted: &mut HashMap<String, Value>,
     events: &mut Vec<(String, Value)>,
     dirty: &mut Vec<String>,
 ) {
@@ -1524,9 +1656,10 @@ fn apply_placement(
             }
             dirty.push(serial.clone());
         }
-        if (placement_changed || reason_changed || serial == trigger)
-            && emitted.insert(serial.clone())
-        {
+        // DS-163: emit only when the payload changed since the last emission for this
+        // serial (the payload carries kind/slot/placement/reason, so connection and slot
+        // changes are covered by the comparison too).
+        if emitted.insert(serial.clone()) {
             let mut p = serde_json::json!({
                 "kind": kind,
                 "slot": e.get("slot").cloned().unwrap_or(Value::Null),
@@ -1535,7 +1668,10 @@ fn apply_placement(
             if let Some(r) = &reason {
                 p["reason"] = Value::String(r.clone());
             }
-            events.push((serial.clone(), p));
+            if last_emitted.get(serial) != Some(&p) {
+                last_emitted.insert(serial.clone(), p.clone());
+                events.push((serial.clone(), p));
+            }
         }
     }
 }
@@ -1547,6 +1683,8 @@ pub struct RegistryState {
     dirty: Mutex<std::collections::HashSet<String>>,
     cv: std::sync::Condvar,
     ever_committed: AtomicU64,
+    /// DS-163: last emitted `deck/device/<serial>/placement` payload per serial.
+    last_emitted: Mutex<HashMap<String, Value>>,
 }
 
 impl RegistryState {
@@ -1609,6 +1747,65 @@ fn handle_push(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ds163_flap_tracker_backs_off_exponentially_and_resets_after_the_window() {
+        let mut ft = FlapTracker::new();
+        let t0 = Instant::now();
+        // no flap yet: normal rescan tick
+        assert_eq!(ft.rescan_interval(t0), RESCAN_BUSY);
+        // gone then reconnected within the window: flap #1 -> 2 s
+        ft.on_gone("s1", t0);
+        assert_eq!(ft.on_connect("s1", t0 + Duration::from_secs(1)), Some(1));
+        assert_eq!(
+            ft.rescan_interval(t0 + Duration::from_secs(1)),
+            FLAP_MIN_RESCAN
+        );
+        // flap #2 -> 4 s, flap #3 -> 8 s, flap #4 -> capped at 10 s
+        ft.on_gone("s1", t0 + Duration::from_secs(2));
+        assert_eq!(ft.on_connect("s1", t0 + Duration::from_secs(3)), Some(2));
+        assert_eq!(
+            ft.rescan_interval(t0 + Duration::from_secs(3)),
+            Duration::from_secs(4)
+        );
+        ft.on_gone("s1", t0 + Duration::from_secs(4));
+        assert_eq!(ft.on_connect("s1", t0 + Duration::from_secs(5)), Some(3));
+        assert_eq!(
+            ft.rescan_interval(t0 + Duration::from_secs(5)),
+            Duration::from_secs(8)
+        );
+        for k in 4..=8 {
+            ft.on_gone("s1", t0 + Duration::from_secs(5 + k as u64));
+            assert_eq!(
+                ft.on_connect("s1", t0 + Duration::from_secs(6 + k as u64)),
+                Some(k)
+            );
+        }
+        assert_eq!(
+            ft.rescan_interval(t0 + Duration::from_secs(20)),
+            FLAP_MAX_RESCAN,
+            "backoff caps at 10 s"
+        );
+        // cooldown: a connect more than FLAP_WINDOW after the last disconnect resets
+        // the episode (returns None) and the rescan interval is back to normal
+        ft.on_gone("s1", t0 + Duration::from_secs(20));
+        assert_eq!(
+            ft.on_connect("s1", t0 + FLAP_WINDOW + Duration::from_secs(21)),
+            None,
+            "gap > window resets the episode"
+        );
+        assert_eq!(
+            ft.rescan_interval(t0 + FLAP_WINDOW + Duration::from_secs(21)),
+            RESCAN_BUSY
+        );
+        // a fresh flap after the cooldown starts a new episode (logged again)
+        ft.on_gone("s1", t0 + Duration::from_secs(40));
+        assert_eq!(ft.on_connect("s1", t0 + Duration::from_secs(41)), Some(1));
+        assert!(ft.episode_open("s1"), "new episode logs again");
+        assert!(!ft.episode_open("s1"), "but only once per episode");
+        // an unknown serial never flapped
+        assert_eq!(ft.on_connect("other", t0 + Duration::from_secs(42)), None);
+    }
     use ds_device::vtransport::virtual_module_id;
     use ds_protocol::Report;
     use mh_device::ModuleId;

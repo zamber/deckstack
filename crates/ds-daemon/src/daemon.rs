@@ -215,6 +215,9 @@ pub fn run(opts: RunOptions) -> io::Result<i32> {
         device::spawn(device, shutdown.clone(), bus.clone(), Some(frames.clone()));
     let (state, state_thread) =
         StateTask::spawn_shared(Arc::clone(&store), Some(device_handle.clone()), bus.clone());
+    // DS-163: the /telemetry/router storm-guard counters sampler (non-durable, no rev).
+    let _router_telemetry =
+        crate::router::spawn_router_telemetry(bus.clone(), Arc::clone(&store), shutdown.clone());
     // DS-112: the /devices/<serial> registry — turns deck/device/<serial>/{connected,moved,
     // orientation,disconnected} events into /devices/<serial> entries (position, orientation,
     // connection) through the state task, the single writer. Commits are coalesced into one

@@ -196,7 +196,7 @@ impl ControlConn {
                     if e.kind() == std::io::ErrorKind::WouldBlock
                         || e.kind() == std::io::ErrorKind::TimedOut =>
                 {
-                    break
+                    break;
                 }
                 Err(_) => break,
             }
@@ -522,18 +522,123 @@ fn vdev_replug_republishes_placement_for_every_module() {
         ev["payload"]["placement"],
         json!({"col": 0, "row": 0, "rot": 90, "grid": {"cols": 6, "rows": 4}, "base": "horizontal"})
     );
+    // DS-163: the base payload never changes across a replug (always placement:null +
+    // reason "base"), so change-detected emission must NOT republish it — zero base
+    // placement events in the post-replug window.
     let base_topic = format!("deck/device/{}/placement", vserial(BASE));
-    let ev = all_events
-        .iter()
-        .find(|e| e["topic"] == json!(base_topic) && e["payload"]["reason"] == json!("base"))
-        .expect("base placement event (reason base) after replug");
-    assert_eq!(ev["payload"]["placement"], Value::Null);
+    assert!(
+        !all_events.iter().any(|e| e["topic"] == json!(base_topic)),
+        "base placement republished despite an unchanged payload; events: {all_events:?}"
+    );
     // and the disconnect phase did publish placement:null + "disconnected"
     assert!(
         all_events.iter().any(|e| e["topic"] == json!(keys_topic)
             && e["payload"]["placement"].is_null()
             && e["payload"]["reason"] == json!("disconnected")),
         "no disconnect-phase placement event for keys; events: {all_events:?}"
+    );
+
+    let code = stack.daemon.sigterm_and_wait(Duration::from_secs(10));
+    assert_eq!(code, Some(0), "stderr:\n{}", stack.daemon.stderr_text());
+}
+
+#[test]
+fn ds163_idle_deck_emits_zero_placement_events_and_stable_rev() {
+    let (mut stack, mut conn) = Stack::start();
+    conn.subscribe("/deck/device/*");
+    conn.subscribe("/devices");
+    let devs = boot_six(&mut conn);
+    // let the boot commits settle, then confirm the deck is rev-quiet while idle
+    std::thread::sleep(Duration::from_millis(800));
+    let (_devs, rev_before) = conn.get("/devices");
+    let events = conn.take_events(Duration::from_millis(500));
+    assert!(
+        events
+            .iter()
+            .all(|e| !e["topic"].as_str().unwrap_or("").ends_with("/placement")),
+        "placement events while idle: {events:?}"
+    );
+    assert!(
+        events.iter().all(|e| e["path"].is_null()),
+        "idle deck bumped rev (state event on /devices): {events:?}"
+    );
+    assert_eq!(devs[&vserial(BASE)]["placement_reason"], json!("base"));
+
+    // Re-emit duplicate lifecycle events through the IPC `emit` op: same serial, same
+    // connection state, same orientation. The registrar re-solves, but DS-163
+    // change-detection must suppress every placement/orientation event and the committer
+    // must not bump rev (nothing went dirty).
+    let keys_serial = vserial(KEYS);
+    let base_serial = vserial(BASE);
+    for topic in [
+        format!("deck/device/{keys_serial}/connected"),
+        format!("deck/device/{base_serial}/connected"),
+        format!("deck/device/{base_serial}/orientation"),
+    ] {
+        let payload = if topic.ends_with("/orientation") {
+            json!({"orientation": "horizontal"})
+        } else {
+            json!({})
+        };
+        let id = conn.id();
+        let r = conn.round(json!({"id": id, "op": "emit", "topic": topic, "payload": payload}));
+        assert_eq!(r["ok"], json!(true), "emit {topic}: {r}");
+    }
+
+    let events = conn.take_events(Duration::from_millis(700));
+    let placement_events: Vec<&Value> = events
+        .iter()
+        .filter(|e| e["topic"].as_str().unwrap_or("").ends_with("/placement"))
+        .collect();
+    assert!(
+        placement_events.is_empty(),
+        "duplicate lifecycle events republished placement: {events:?}"
+    );
+    // the only orientation event delivered is the one this test emitted itself
+    let orient_topic = format!("deck/device/{base_serial}/orientation");
+    let orientation_events = events
+        .iter()
+        .filter(|e| e["topic"] == json!(orient_topic))
+        .count();
+    assert_eq!(
+        orientation_events, 1,
+        "duplicate orientation event republished: {events:?}"
+    );
+    let (_devs2, rev_after) = conn.get("/devices");
+    assert_eq!(
+        rev_before, rev_after,
+        "duplicate lifecycle events bumped rev while idle; events: {events:?}"
+    );
+
+    // the router telemetry sampler publishes /telemetry/router within ~1 s; at this low
+    // rate nothing is shed
+    let mut router = Value::Null;
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(5) {
+        let (v, _rev) = conn.get("/telemetry/router");
+        if v.is_object() {
+            router = v;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert!(
+        router.is_object(),
+        "/telemetry/router not published within 5 s"
+    );
+    assert!(
+        router["events_emitted"].as_u64().unwrap_or(0) > 0,
+        "router counted no events: {router}"
+    );
+    assert_eq!(
+        router["events_shed"],
+        json!(0),
+        "nothing shed at idle: {router}"
+    );
+    assert_eq!(
+        router["storm_windows"],
+        json!(0),
+        "no storm windows: {router}"
     );
 
     let code = stack.daemon.sigterm_and_wait(Duration::from_secs(10));

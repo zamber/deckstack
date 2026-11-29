@@ -118,6 +118,17 @@ Bindings are elements of the `/bindings` **array** (`schemas/binding.json`), add
   queued): dropped oldest event … — total dropped M`), and the client is told with
   `{"op":"dropped","path":"<pattern>","count":n}` (state.md §5). A dead connection is
   detected on the next send and its subscription removed.
+- **Storm guard (DS-163):** the bus additionally tracks a sliding-window event rate
+  (events/s over a 10 s window). If the rate exceeds **200 events/s sustained for 5 s**,
+  non-critical **topic events under `deck/*`** are shed (not enqueued to subscribers)
+  for the duration of the storm window; **state-path events that carry a `rev` are never
+  shed**, so committed state changes always reach subscribers. Shedding is counted in
+  `/telemetry/router` — `{"events_emitted", "events_shed", "storm_windows", "samples",
+  "storm_active", "sampled_at"}` (non-durable, 1 Hz, no rev) — and logged **once per
+  storm window**, never per event (2026-11-29 incident: 120-240 log lines/min during a
+  device flap). A normal deck is far below the threshold: idle emits ~0 events/s, and
+  DS-163 change-detection keeps rescan flaps from republishing unchanged
+  `deck/device/<serial>/placement` events at all (see `docs/contracts/placement.md` §9).
 - `when` evaluates against **state** (`path`) **or the event payload** (`payload` field
   name) — S7. For `app/focus/changed` the router first mirrors the payload into `/focus`
   **in the same transaction** that dispatches bindings, so `/focus`-based conditions are
