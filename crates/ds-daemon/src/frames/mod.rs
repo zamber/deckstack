@@ -17,7 +17,8 @@
 //!   the stats behind `/telemetry/streams/<target>`.
 //! - [`writer`] — one dedicated writer thread per module owning the send side of the
 //!   transport: whole-frame paced sends, no lock held across device I/O, graceful
-//!   stop/drain on shutdown.
+//!   stop/drain on shutdown; DS-154 change detection at the device edge (skip unchanged
+//!   frames by encoded sha256, 5 s heartbeat resend, cold cache on (re)connect).
 //! - [`telemetry`] — the ≤ 1 Hz sampler writing non-durable
 //!   `/telemetry/streams/<target>` stats into the state store (never persisted, no rev).
 //! - [`animate`] — the animation plane (DS-034): multi-frame decode of animated GIF/APNG

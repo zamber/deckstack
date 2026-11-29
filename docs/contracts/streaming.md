@@ -42,13 +42,16 @@ structural, not a timeout: the writer threads (`keys pictures`/`dial pictures`,
 so a slow or stuck frame transfer cannot starve queries or bindings (the Python engine's
 synchronous paint, `hubdeck/.../engine.py:1325-1341`, is the anti-pattern).
 
-Daemon-side spelling (DS-031, `crates/ds-daemon/src/frames/`): the per-target queue slot
-lives in the frame service; the writer thread moves the waiting frame into the in-flight
-slot and owns it until every chunk is sent. Because `keys` and every `key:N` are the same
-M4315 module (one HID handle), **one writer thread per module** serializes their chunked
-transfers (two writers interleaving chunks on one module would tear the image the same
-way); the dial (M131E) has its own writer. Accepting a frame only takes the queue lock and
-pushes a wake signal — bounded, never blocking on device I/O.
+Daemon-side spelling (DS-031 + DS-154, `crates/ds-daemon/src/frames/`): the per-target
+queue slot lives in the frame service; the writer thread moves the waiting frame into the
+in-flight slot and owns it until every chunk is sent. Because `keys` and every `key:N`
+are the same M4315 module (one HID handle), **one writer thread per module** serializes
+their chunked transfers (two writers interleaving chunks on one module would tear the
+image the same way); the dial (M131E) has its own writer. Accepting a frame only takes
+the queue lock and pushes a wake signal — bounded, never blocking on device I/O. Before
+starting a send the writer change-detects against the last sent frame (§9): identical
+frames skip the device write, a 5 s heartbeat resends, and a (re)connect resends once —
+the in-flight frame itself is never touched.
 
 ## 4. Per-frame state churn: none (S1)
 
@@ -131,3 +134,33 @@ the strongest proxy:
 
 Gap, documented: tests cannot observe displayed pixels or device-side frame drops; they
 observe what the host sent + byte-count acceptance + liveness (open-questions C3).
+
+## 9. Change detection at the device edge (DS-154)
+
+The writer sends every queued frame to the module at up to the device rate even when the
+picture is identical — full-FPS chatter on the client→device link (~2.1 MB/s cap). DS-154
+makes the frame push **change-detected and on-demand**:
+
+- When the writer picks the **next** frame for a target, it encodes it and compares the
+  **sha256 of the encoded JPEG bytes** against the last frame **actually SENT** to that
+  target. If identical, the device write is **skipped entirely** — counted in
+  `/telemetry/frames/<target>.skipped_unchanged` — while the preview/cache-visible last
+  frame (`last_payload`/`last_sha256`/`last_seq`) still updates. Animated/GIF frames need
+  no special casing: each produced frame differs, so each is sent.
+- **Invariants (unchanged from §3, S16/M8):** dedup only applies when picking the NEXT
+  frame — an in-flight transfer is never abandoned mid-sequence; and on device
+  (re)connect the device cache is cold, so the next frame per target is resent
+  **unconditionally once** (the device task's `set_transport` marks all caches cold).
+- **Heartbeat:** the last sent frame of a target is resent at most every **5 s**
+  (default; configurable) even when unchanged, in case the device lost state — counted in
+  `sent_heartbeat` (a subset of `sent`). A new frame identical to the last sent one is
+  also resent (not skipped) once the interval has elapsed.
+- **Internal planes stay full speed:** producers (stream socket, state image paths) and
+  `/preview` consumers are unaffected — dedup happens only at the device-write step in the
+  per-module writer thread.
+
+Telemetry (`schemas/state.json` `telemetry.frames`, non-durable, no `rev`, sampled ≤ 1 Hz):
+`/telemetry/frames/<target>` = `{"sent", "skipped_unchanged", "sent_heartbeat",
+"dropped", "sampled_at"}` — `sent` counts all device writes (heartbeat resends included),
+`dropped` everything never sent (replaced waiting / budget eviction / encode / send
+failure). The existing `/telemetry/streams/<target>` shape (§6) is unchanged.

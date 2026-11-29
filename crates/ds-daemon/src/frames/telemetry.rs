@@ -13,6 +13,10 @@
 //! `{"sent", "dropped", "fps", "bytes", "queue", "in_flight", "last_sha256"?,
 //! "last_seq"?, "writer_ms_p99", "sampled_at"}` — `queue` is the waiting depth (0/1),
 //! `in_flight` whether a frame is currently being sent whole.
+//!
+//! DS-154 additionally samples `/telemetry/frames/<target>` (also non-durable, no rev):
+//! `{"sent", "skipped_unchanged", "sent_heartbeat", "dropped", "sampled_at"}` — the
+//! device-edge change-detection counters (streaming.md §9).
 
 use super::service::{ServiceInner, Slot};
 use crate::lifecycle;
@@ -41,17 +45,21 @@ pub fn spawn_sampler(inner: std::sync::Arc<ServiceInner>) -> JoinHandle<()> {
         .expect("spawn frame telemetry sampler thread")
 }
 
-/// Write one sample of every active target into `/telemetry/streams/<target>`
-/// (non-durable, no rev — `Store::set_telemetry`).
+/// Write one sample of every active target into `/telemetry/streams/<target>` and the
+/// DS-154 device-edge counters into `/telemetry/frames/<target>` (both non-durable, no
+/// rev — `Store::set_telemetry`).
 pub fn sample_once(inner: &ServiceInner) {
     let now = Instant::now();
     let sampled_at = lifecycle::rfc3339_utc(lifecycle::now_secs());
     let mut updates: Vec<(super::FrameTarget, Value)> = Vec::new();
+    let mut frame_updates: Vec<(super::FrameTarget, Value)> = Vec::new();
     {
         let mut slots = inner.slots.lock().unwrap();
         for (target, slot) in slots.iter_mut() {
             let active = slot.stats.sent > 0
                 || slot.stats.dropped > 0
+                || slot.stats.skipped_unchanged > 0
+                || slot.stats.sent_heartbeat > 0
                 || slot.waiting.is_some()
                 || slot.in_flight.is_some();
             if !active {
@@ -64,6 +72,7 @@ pub fn sample_once(inner: &ServiceInner) {
                 slot.stats.window_start = now;
             }
             updates.push((*target, value));
+            frame_updates.push((*target, frames_stats_value(slot, &sampled_at)));
         }
     }
     for (target, value) in updates {
@@ -76,6 +85,31 @@ pub fn sample_once(inner: &ServiceInner) {
             );
         }
     }
+    for (target, value) in frame_updates {
+        let path = super::service::frames_path(target);
+        if let Err(e) = inner.store.set_telemetry(&path, value) {
+            lifecycle::log(
+                "warn",
+                "ds-daemon::frames::telemetry",
+                &format!("telemetry sample for {path} failed: {e}"),
+            );
+        }
+    }
+}
+
+/// The DS-154 `/telemetry/frames/<target>` object: device-edge change-detection counters
+/// — `sent` (all device writes, heartbeat resends included), `skipped_unchanged` (identical
+/// frames whose device write was skipped), `sent_heartbeat` (the interval-driven resend
+/// subset of `sent`), `dropped` (never sent: replaced/evicted/encode/send failure).
+pub fn frames_stats_value(slot: &Slot, sampled_at: &str) -> Value {
+    let stats = &slot.stats;
+    json!({
+        "sent": stats.sent,
+        "skipped_unchanged": stats.skipped_unchanged,
+        "sent_heartbeat": stats.sent_heartbeat,
+        "dropped": stats.dropped,
+        "sampled_at": sampled_at,
+    })
 }
 
 /// The `/telemetry/streams/<target>` object for one slot (also used by the service's

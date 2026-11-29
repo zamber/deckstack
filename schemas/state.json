@@ -107,6 +107,23 @@
             }
           },
           "additionalProperties": false
+        },
+        "frames": {
+          "type": "object",
+          "description": "DS-154: non-durable per-target device-edge change-detection counters (streaming.md §9). Same target vocabulary as telemetry.streams.",
+          "patternProperties": {
+            "^(?:keys|dial|key:(?:[0-9]|1[0-4]))$": {
+              "type": "object",
+              "properties": {
+                "sent": {"type": "integer", "minimum": 0, "description": "Frames written to the device (heartbeat resends included)."},
+                "skipped_unchanged": {"type": "integer", "minimum": 0, "description": "Frames identical (encoded sha256) to the last frame actually sent — the device write was skipped entirely."},
+                "sent_heartbeat": {"type": "integer", "minimum": 0, "description": "The interval-driven resend subset of sent (default every 5 s per target)."},
+                "dropped": {"type": "integer", "minimum": 0},
+                "sampled_at": {"type": "string", "format": "date-time"}
+              }
+            }
+          },
+          "additionalProperties": false
         }
       }
     },

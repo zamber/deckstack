@@ -48,7 +48,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Global frame-queue memory budget (docs/contracts/streaming.md §5): **256 MiB** across
 /// all targets (waiting + in-flight frame bytes).
@@ -81,13 +81,21 @@ pub struct InFlight {
     pub len: usize,
 }
 
-/// Per-target counters — the source of truth for `/telemetry/streams/<target>`.
+/// Per-target counters — the source of truth for `/telemetry/streams/<target>` and
+/// `/telemetry/frames/<target>`.
 #[derive(Debug)]
 pub struct TargetStats {
-    /// Frames fully sent to the device.
+    /// Frames fully sent to the device (including heartbeat resends — DS-154).
     pub sent: u64,
     /// Frames dropped (replaced waiting, evicted for the budget, encode/send failures).
     pub dropped: u64,
+    /// DS-154: frames identical (encoded sha256) to the last frame actually sent — the
+    /// device write was skipped entirely.
+    pub skipped_unchanged: u64,
+    /// DS-154: the subset of `sent` that were heartbeat resends (same picture resent
+    /// because the heartbeat interval elapsed, or after a reconnect's unconditional resend
+    /// is NOT counted here — only interval-driven resends).
+    pub sent_heartbeat: u64,
     /// Device-JPEG bytes sent.
     pub bytes: u64,
     pub last_seq: Option<u64>,
@@ -95,6 +103,11 @@ pub struct TargetStats {
     /// Last successfully sent device-JPEG payload (DS-121 preview frame stream).
     pub last_payload: Option<Vec<u8>>,
     pub last_frame_at: Option<Instant>,
+    /// DS-154: sha256 of the last frame ACTUALLY SENT to the device (the dedup baseline).
+    /// `None` = cold cache (boot / device (re)connect): the next frame sends unconditionally.
+    pub last_sent_sha256: Option<String>,
+    /// When the last frame was actually sent to the device (the heartbeat clock).
+    pub last_sent_at: Option<Instant>,
     /// Ring of the last writer send durations (for `writer_ms_p99`).
     pub writer_ms: std::collections::VecDeque<std::time::Duration>,
     /// `sent` at the last fps-window reset (the ≤ 1 Hz sampler resets it).
@@ -108,11 +121,15 @@ impl TargetStats {
         Self {
             sent: 0,
             dropped: 0,
+            skipped_unchanged: 0,
+            sent_heartbeat: 0,
             bytes: 0,
             last_seq: None,
             last_sha256: None,
             last_payload: None,
             last_frame_at: None,
+            last_sent_sha256: None,
+            last_sent_at: None,
             writer_ms: std::collections::VecDeque::with_capacity(129),
             window_sent: 0,
             window_start: Instant::now(),
@@ -182,6 +199,10 @@ pub struct ServiceInner {
     pub image_seq: AtomicU64,
     /// Global frame-queue budget in bytes.
     pub budget: usize,
+    /// DS-154: heartbeat resend interval per device target (default
+    /// [`writer::HEARTBEAT_INTERVAL`], 5 s; configurable via
+    /// [`FrameService::set_heartbeat_interval`]).
+    pub heartbeat_interval: Mutex<Duration>,
     /// Telemetry sampler thread.
     pub sampler: Mutex<Option<JoinHandle<()>>>,
 }
@@ -226,6 +247,7 @@ impl FrameService {
             arrival: AtomicU64::new(0),
             image_seq: AtomicU64::new(0),
             budget,
+            heartbeat_interval: Mutex::new(writer::HEARTBEAT_INTERVAL),
             sampler: Mutex::new(None),
         });
         let sampler = telemetry::spawn_sampler(Arc::clone(&inner));
@@ -240,15 +262,35 @@ impl FrameService {
     pub fn set_transport(&self, transport: Option<Arc<dyn Transport>>) {
         let attached = transport.is_some();
         *self.inner.transport.lock().unwrap() = transport;
+        // DS-154: on device (re)connect / loss the device cache is cold — clear the
+        // last-SENT baseline of every target so the next frame is resent unconditionally
+        // once (the preview/cache-visible last frame is kept).
+        let mut slots = self.inner.slots.lock().unwrap();
+        for slot in slots.values_mut() {
+            slot.stats.last_sent_sha256 = None;
+            slot.stats.last_sent_at = None;
+        }
+        drop(slots);
         lifecycle::log(
             "info",
             "ds-daemon::frames",
             if attached {
-                "device transport attached"
+                "device transport attached (frame caches marked cold: next frame per target resent once)"
             } else {
-                "device transport detached"
+                "device transport detached (frame caches marked cold)"
             },
         );
+    }
+
+    /// DS-154: set the heartbeat resend interval per device target (default
+    /// [`writer::HEARTBEAT_INTERVAL`] = 5 s). Admin knob; the writer reads it per pass.
+    pub fn set_heartbeat_interval(&self, interval: Duration) {
+        *self.inner.heartbeat_interval.lock().unwrap() = interval;
+    }
+
+    /// DS-154: the current heartbeat resend interval.
+    pub fn heartbeat_interval(&self) -> Duration {
+        *self.inner.heartbeat_interval.lock().unwrap()
     }
 
     /// Bind `<dir>/stream.sock` (0600, dir 0700) with the DS-013 stream server and install
@@ -452,6 +494,23 @@ impl FrameService {
         }
     }
 
+    /// DS-154 introspection for tests/telemetry: the `/telemetry/frames/<target>` counters
+    /// (sent, skipped_unchanged, sent_heartbeat, dropped).
+    pub fn frame_counters(&self, target: FrameTarget) -> (u64, u64, u64, u64) {
+        let slots = self.inner.slots.lock().unwrap();
+        slots
+            .get(&target)
+            .map(|s| {
+                (
+                    s.stats.sent,
+                    s.stats.skipped_unchanged,
+                    s.stats.sent_heartbeat,
+                    s.stats.dropped,
+                )
+            })
+            .unwrap_or((0, 0, 0, 0))
+    }
+
     /// Write one telemetry sample now (the sampler does this ≤ 1 Hz; exposed for tests and
     /// for a final sample at shutdown).
     pub fn sample_now(&self) {
@@ -509,6 +568,11 @@ impl FrameSink for FrameService {
 /// A small test/telemetry helper: the stats object is also exposed as `/telemetry/streams`.
 pub fn streams_path(target: FrameTarget) -> String {
     format!("/telemetry/streams/{}", target.wire_name())
+}
+
+/// DS-154: the device-edge change-detection counters path `/telemetry/frames/<target>`.
+pub fn frames_path(target: FrameTarget) -> String {
+    format!("/telemetry/frames/{}", target.wire_name())
 }
 
 /// Keep `json` import used for doc-shape parity checks in tests.
@@ -1142,4 +1206,295 @@ mod tests {
     /// A receiver used only to keep the writer signal type honest in tests.
     #[allow(dead_code)]
     fn _rx_type(_r: Receiver<()>) {}
+
+    // ---- DS-154: change-detected on-demand frame push ----
+
+    /// Wait until the target's queue is fully drained and the counters moved.
+    fn wait_drained(svc: &FrameService, target: FrameTarget, timeout: Duration, what: &str) {
+        wait_until(
+            || {
+                let (in_flight, waiting, _, _, q) = svc.queue_state(target);
+                in_flight.is_none() && waiting.is_none() && q == 0
+            },
+            timeout,
+            what,
+        );
+    }
+
+    #[test]
+    fn ds154_identical_frames_skip_the_device_write_and_are_counted() {
+        let gate = GateTransport::new();
+        let (svc, store, shutdown) = test_service(Some(gate.clone()), FRAME_QUEUE_BUDGET_BYTES);
+        let target = FrameTarget::Key(0);
+        gate.open();
+        let payload = vec![0xABu8; 64]; // one fixed pre-encoded frame
+        for seq in 0..5u64 {
+            svc.push_frame(target, payload.clone(), seq, true).unwrap();
+            wait_drained(&svc, target, Duration::from_secs(5), "frame processed");
+        }
+        // exactly ONE device write for 5 identical frames
+        assert_eq!(gate.transfers(0x36, 0).len(), 1, "one whole transfer");
+        assert_eq!(svc.frame_counters(target), (1, 4, 0, 0));
+        // telemetry: /telemetry/frames/<target> carries the counters, no rev (S1)
+        svc.sample_now();
+        let reply = store.get("/telemetry/frames/key:0").unwrap();
+        assert_eq!(reply.rev, None);
+        assert_eq!(reply.value["sent"], json!(1));
+        assert_eq!(reply.value["skipped_unchanged"], json!(4));
+        assert_eq!(reply.value["sent_heartbeat"], json!(0));
+        assert_eq!(reply.value["dropped"], json!(0));
+        assert!(reply.value["sampled_at"].is_string());
+        assert_eq!(store.rev(), 0, "dedup counting never bumps rev");
+        // the preview/cache-visible last frame still updated to the newest seq
+        let s = svc.stats(target).unwrap();
+        assert_eq!(s["last_seq"], json!(4));
+        assert!(s["last_sha256"].is_string());
+        shutdown.trigger();
+        svc.join();
+    }
+
+    #[test]
+    fn ds154_in_flight_frame_is_never_abandoned_dedup_only_picks_the_next_frame() {
+        let gate = GateTransport::new();
+        let (svc, _store, shutdown) = test_service(Some(gate.clone()), FRAME_QUEUE_BUDGET_BYTES);
+        let target = FrameTarget::Key(3);
+        let payload = vec![0xCDu8; 48];
+        // seq 0 goes in flight and blocks on the closed gate; seq 1 (identical) waits
+        svc.push_frame(target, payload.clone(), 0, true).unwrap();
+        wait_until(
+            || svc.queue_state(target).0 == Some(0),
+            Duration::from_secs(5),
+            "frame 0 in flight",
+        );
+        svc.push_frame(target, payload.clone(), 1, true).unwrap();
+        assert_eq!(svc.queue_state(target).1, Some(1), "identical frame waits");
+        // open the gate: the in-flight frame is sent WHOLE (never torn), and only then is
+        // the waiting identical frame skipped by the dedup decision
+        gate.open();
+        wait_drained(&svc, target, Duration::from_secs(5), "drain");
+        assert_eq!(
+            gate.transfers(0x36, 3).len(),
+            1,
+            "the in-flight frame went out whole"
+        );
+        assert_eq!(svc.frame_counters(target), (1, 1, 0, 0));
+        shutdown.trigger();
+        svc.join();
+    }
+
+    #[test]
+    fn ds154_heartbeat_resends_an_unchanged_new_frame_after_the_interval() {
+        let gate = GateTransport::new();
+        let (svc, _store, shutdown) = test_service(Some(gate.clone()), FRAME_QUEUE_BUDGET_BYTES);
+        let target = FrameTarget::Dial;
+        svc.set_heartbeat_interval(Duration::from_millis(60));
+        gate.open();
+        let payload = vec![0x11u8; 40];
+        svc.push_frame(target, payload.clone(), 0, true).unwrap();
+        wait_drained(&svc, target, Duration::from_secs(5), "first frame");
+        assert_eq!(svc.frame_counters(target), (1, 0, 0, 0));
+        std::thread::sleep(Duration::from_millis(120)); // past the heartbeat interval
+        svc.push_frame(target, payload.clone(), 1, true).unwrap();
+        wait_drained(&svc, target, Duration::from_secs(5), "heartbeat frame");
+        // identical but past the interval -> resent as a heartbeat, not skipped (a
+        // periodic heartbeat frame enqueued meanwhile may be replaced by this push and
+        // counted dropped — latest-frame-wins still holds)
+        let (sent, skipped, hb, dropped) = svc.frame_counters(target);
+        assert_eq!(
+            (sent, skipped, hb),
+            (2, 0, 1),
+            "({sent},{skipped},{hb},{dropped})"
+        );
+        assert_eq!(gate.transfers(0x45, 0).len(), 2);
+        // and again inside the new interval -> skipped
+        svc.push_frame(target, payload.clone(), 2, true).unwrap();
+        wait_drained(&svc, target, Duration::from_secs(5), "skip after heartbeat");
+        let (sent, skipped, hb, _) = svc.frame_counters(target);
+        assert_eq!((sent, skipped, hb), (2, 1, 1));
+        assert_eq!(gate.transfers(0x45, 0).len(), 2, "no extra device write");
+        shutdown.trigger();
+        svc.join();
+    }
+
+    #[test]
+    fn ds154_heartbeat_resends_periodically_even_without_new_frames() {
+        let gate = GateTransport::new();
+        let (svc, _store, shutdown) = test_service(Some(gate.clone()), FRAME_QUEUE_BUDGET_BYTES);
+        let target = FrameTarget::Key(5);
+        svc.set_heartbeat_interval(Duration::from_millis(60));
+        gate.open();
+        svc.push_frame(target, vec![0x22u8; 40], 0, true).unwrap();
+        wait_drained(&svc, target, Duration::from_secs(5), "first frame");
+        assert_eq!(svc.frame_counters(target).0, 1);
+        // no new frames at all: the writer's heartbeat pass resends the last frame
+        wait_until(
+            || svc.frame_counters(target).0 >= 2 && svc.frame_counters(target).2 >= 1,
+            Duration::from_secs(3),
+            "periodic heartbeat resend",
+        );
+        assert!(gate.transfers(0x36, 5).len() >= 2);
+        shutdown.trigger();
+        svc.join();
+    }
+
+    #[test]
+    fn ds154_cold_cache_after_transport_reattach_resends_once_unconditionally() {
+        let gate = GateTransport::new();
+        let (svc, _store, shutdown) = test_service(Some(gate.clone()), FRAME_QUEUE_BUDGET_BYTES);
+        let target = FrameTarget::Key(1);
+        gate.open();
+        let payload = vec![0x33u8; 40];
+        svc.push_frame(target, payload.clone(), 0, true).unwrap();
+        wait_drained(&svc, target, Duration::from_secs(5), "first frame");
+        assert_eq!(svc.frame_counters(target), (1, 0, 0, 0));
+        // device loss + re-attach (the device task calls set_transport(None) then Some):
+        // the cache is cold, so the next frame — even identical — is resent once
+        svc.set_transport(None);
+        svc.set_transport(Some(gate.clone()));
+        svc.push_frame(target, payload.clone(), 1, true).unwrap();
+        wait_drained(
+            &svc,
+            target,
+            Duration::from_secs(5),
+            "resend after reattach",
+        );
+        assert_eq!(
+            svc.frame_counters(target),
+            (2, 0, 0, 0),
+            "cold cache resends once"
+        );
+        assert_eq!(gate.transfers(0x36, 1).len(), 2);
+        // now warm again: identical frame inside the interval is skipped
+        svc.push_frame(target, payload.clone(), 2, true).unwrap();
+        wait_drained(&svc, target, Duration::from_secs(5), "skip after resend");
+        assert_eq!(svc.frame_counters(target), (2, 1, 0, 0));
+        assert_eq!(gate.transfers(0x36, 1).len(), 2);
+        shutdown.trigger();
+        svc.join();
+    }
+
+    #[test]
+    fn ds154_changing_frames_are_all_sent() {
+        let gate = GateTransport::new();
+        let (svc, _store, shutdown) = test_service(Some(gate.clone()), FRAME_QUEUE_BUDGET_BYTES);
+        let target = FrameTarget::Key(2);
+        gate.open();
+        for seq in 0..3u64 {
+            let mut p = vec![0u8; 40];
+            p[0] = seq as u8 + 1; // distinct picture each time
+            svc.push_frame(target, p, seq, true).unwrap();
+            wait_drained(&svc, target, Duration::from_secs(5), "frame sent");
+        }
+        assert_eq!(svc.frame_counters(target), (3, 0, 0, 0));
+        assert_eq!(gate.transfers(0x36, 2).len(), 3);
+        shutdown.trigger();
+        svc.join();
+    }
+
+    /// DS-154 integration against ds-vdev: count the whole-frame transfers the DEVICE
+    /// actually received (last-chunk write records per module pid) — identical pushes
+    /// produce exactly one device write, changing pushes all go out, and a cold cache
+    /// (transport re-attach, as the device task does on reconnect) resends once.
+    #[test]
+    fn vdev_ds154_device_write_counting_identical_heartbeat_cold_cache() {
+        use ds_device::uri::DeviceUri;
+        use ds_vdev::{HubConfig, VdevServer};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let vdev_sock = tmp.path().join("vdev.sock");
+        let vdev = VdevServer::start(&vdev_sock, HubConfig::default()).unwrap();
+        let uri = DeviceUri::parse(&format!("virtual:{}", vdev_sock.display())).unwrap();
+        let transport: Arc<dyn Transport> = Arc::from(ds_device::open(&uri).unwrap());
+        for kind in [ModuleKind::Keys, ModuleKind::Dial] {
+            if let Some((report, _mode)) = ds_protocol::enter_software_mode(kind) {
+                let id = ds_device::transport::module_id_for_send(&*transport, kind)
+                    .expect("screen module connected");
+                transport.send(&id, &report).unwrap();
+            }
+        }
+        let keys_pid = ds_device::module::module_info(ModuleKind::Keys).pid;
+        // whole-frame transfers the device received on the keys module (last chunk of
+        // each reassembled image)
+        let device_writes = |vdev: &VdevServer| {
+            vdev.hub()
+                .writes(1_000_000)
+                .iter()
+                .filter(|w| w.pid == keys_pid && w.chunk.is_some_and(|(_, last)| last))
+                .count()
+        };
+
+        let store = Arc::new(Store::fresh());
+        let shutdown = Shutdown::manual();
+        let svc = FrameService::spawn(
+            store.clone(),
+            Some(transport.clone()),
+            Bus::new(),
+            shutdown.clone(),
+        );
+        let target = FrameTarget::Key(0);
+        let jpeg = encode::encode_solid(target, [0x10, 0x20, 0x30]);
+
+        // 5 identical frames -> exactly 1 device write, 4 skipped
+        for seq in 0..5u64 {
+            svc.push_frame(target, jpeg.clone(), seq, true).unwrap();
+            wait_drained(&svc, target, Duration::from_secs(10), "frame processed");
+        }
+        assert_eq!(device_writes(&vdev), 1, "the device received ONE frame");
+        assert_eq!(svc.frame_counters(target), (1, 4, 0, 0));
+        svc.sample_now();
+        let v = store.get("/telemetry/frames/key:0").unwrap().value;
+        assert_eq!(v["sent"], json!(1));
+        assert_eq!(v["skipped_unchanged"], json!(4));
+        assert_eq!(v["sent_heartbeat"], json!(0));
+        assert_eq!(v["dropped"], json!(0));
+        assert_eq!(store.rev(), 0);
+        // the vdev's reassembled frame is the pushed one
+        let line = ds_vdev::ctl::request(&vdev_sock, "frames key:0")
+            .unwrap()
+            .remove(0);
+        assert!(line.contains(&ds_vdev::sha256_hex(&jpeg)), "{line}");
+
+        // 3 changing frames -> all sent to the device (clearly distinct colors: solid
+        // JPEGs quantize, so neighbours like 0x40/0x41 could encode identically)
+        for i in 0..3u64 {
+            let p = encode::encode_solid(target, [0x40 + 0x40 * i as u8, 0x50, 0x60]);
+            svc.push_frame(target, p, 10 + i, true).unwrap();
+            wait_drained(&svc, target, Duration::from_secs(10), "frame sent");
+        }
+        assert_eq!(device_writes(&vdev), 4);
+        assert_eq!(svc.frame_counters(target), (4, 4, 0, 0));
+
+        // heartbeat: short interval, no new frames -> the device sees a resend
+        svc.set_heartbeat_interval(Duration::from_millis(80));
+        wait_until(
+            || svc.frame_counters(target).2 >= 1,
+            Duration::from_secs(5),
+            "heartbeat resend counted",
+        );
+        assert!(
+            device_writes(&vdev) >= 5,
+            "the heartbeat reached the device"
+        );
+
+        // cold cache (the device task's set_transport(None)/Some on reconnect): the next
+        // identical frame is resent unconditionally once
+        let before = svc.frame_counters(target);
+        svc.set_transport(None);
+        svc.set_transport(Some(transport));
+        let p = encode::encode_solid(target, [0x40, 0x50, 0x60]); // same as seq 10
+        svc.push_frame(target, p, 20, true).unwrap();
+        wait_drained(&svc, target, Duration::from_secs(10), "cold-cache resend");
+        let after = svc.frame_counters(target);
+        assert_eq!(
+            after.0,
+            before.0 + 1,
+            "cold cache resent once: {before:?} -> {after:?}"
+        );
+        assert_eq!(after.1, before.1, "no skip on a cold cache");
+        assert!(device_writes(&vdev) >= 6);
+
+        shutdown.trigger();
+        svc.join();
+        vdev.shutdown();
+    }
 }

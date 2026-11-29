@@ -59,8 +59,8 @@ Contract: `docs/contracts/streaming.md`. Design: ADR-005, D06.
 | File | Role |
 |---|---|
 | `service.rs` | `FrameService`: per-target queue slots (1 in flight + 1 waiting, latest-frame-wins), the global 256 MiB frame-queue budget, the `FrameSink` impl that routes accepted DSF1 stream-socket frames into the queues, `serve_stream_socket` (binds `<dir>/stream.sock` 0600 with the DS-013 `StreamServer`), `stop_stream`, `push_image` (DS-095 state-push path through the same queues), stats views, graceful join. |
-| `writer.rs` | One writer thread **per module** owning the send side of the transport for that module (`keys` panel + `key:N` share the M4315 handle, so one writer serializes their chunked transfers; `dial` has its own). Takes the oldest waiting frame of the module whose slot has no in-flight frame, marks it in flight, encodes → chunks → sends it **whole**, paced by a token bucket at the ~2.1 MB/s device ceiling. No lock is held across device I/O and the writer shares no lock with the state task; on shutdown it drains the queue and exits; on a device error the frame is dropped + counted and `deck/device/<serial>/disconnected` is published. |
-| `telemetry.rs` | The ≤ 1 Hz sampler: writes `/telemetry/streams/<target>` (`sent, dropped, fps, bytes, queue, in_flight, last_sha256, last_seq, writer_ms_p99, sampled_at`) through `Store::set_telemetry` — non-durable, never persisted, `rev` never bumped (S1). |
+| `writer.rs` | One writer thread **per module** owning the send side of the transport for that module (`keys` panel + `key:N` share the M4315 handle, so one writer serializes their chunked transfers; `dial` has its own). Takes the oldest waiting frame of the module whose slot has no in-flight frame, marks it in flight, encodes → chunks → sends it **whole**, paced by a token bucket at the ~2.1 MB/s device ceiling. No lock is held across device I/O and the writer shares no lock with the state task; on shutdown it drains the queue and exits; on a device error the frame is dropped + counted and `deck/device/<serial>/disconnected` is published. **DS-154:** before each send it hashes the encoded JPEG and skips the device write when identical to the last frame actually sent (`skipped_unchanged`); a heartbeat resends the last frame every `HEARTBEAT_INTERVAL` (5 s default, `FrameService::set_heartbeat_interval`) even when idle (`sent_heartbeat`); `set_transport` marks the caches cold so a (re)connect resends once. Dedup only picks the NEXT frame — the in-flight frame is never abandoned (S16/M8). |
+| `telemetry.rs` | The ≤ 1 Hz sampler: writes `/telemetry/streams/<target>` (`sent, dropped, fps, bytes, queue, in_flight, last_sha256, last_seq, writer_ms_p99, sampled_at`) and the DS-154 `/telemetry/frames/<target>` (`sent, skipped_unchanged, sent_heartbeat, dropped, sampled_at`) through `Store::set_telemetry` — non-durable, never persisted, `rev` never bumped (S1). |
 | `encode.rs` / `chunk.rs` | DS-030: wire-image validation + re-encode to baseline JPEG (standard Huffman, 4:4:4, per-target quality) and the 312 B chunked image reports. The writer thread is the only caller on the send path. |
 
 **Queue policy implementation:** the accept path (`FrameSink::on_frame` →
@@ -82,6 +82,15 @@ budget evictions + encode/send failures), `fps` (send rate over the sampling win
 `bytes` (device-JPEG bytes sent), `queue` (waiting depth, 0/1), `in_flight` (bool),
 `last_sha256`/`last_seq` (last completed frame), `writer_ms_p99` (p99 whole-frame send
 time), `sampled_at` (RFC 3339). Sampled at 1 Hz; reads carry no `rev`.
+
+**DS-154 device-edge counters** (`/telemetry/frames/<target>`, `schemas/state.json`
+`telemetry.frames`, same 1 Hz sampling, no `rev`): `sent` (all device writes, heartbeat
+resends included), `skipped_unchanged` (encoded sha256 identical to the last frame actually
+sent — the device write was skipped), `sent_heartbeat` (interval-driven resends, a subset
+of `sent`), `dropped` (never sent). Dedup compares the sha256 of the **encoded JPEG** against
+the last frame **actually sent** per target, only when picking the next frame (never
+mid-sequence), and `FrameService::set_transport` clears that baseline on device
+(re)connect/loss so the next frame is resent once unconditionally.
 
 **Wiring points in `daemon::run`:** the daemon opens the store as an `Arc` shared with
 the state task, spawns the service with no transport, and binds the socket:

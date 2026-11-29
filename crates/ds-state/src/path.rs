@@ -217,7 +217,7 @@ impl Path {
     }
 
     /// Write-side validation for the telemetry plane: `/telemetry`,
-    /// `/telemetry/streams`, `/telemetry/streams/<target>` and below.
+    /// `/telemetry/streams[/<target>]`, `/telemetry/frames[/<target>]` (DS-154) and below.
     pub fn validate_telemetry_write(&self) -> Result<()> {
         if !self.is_telemetry() {
             return Err(path_err(
@@ -231,7 +231,7 @@ impl Path {
         }
         match self.segments.get(1).map_or("", String::as_str) {
             "" => Ok(()), // /telemetry itself
-            "streams" => {
+            "streams" | "frames" => {
                 if let Some(target) = self.segments.get(2) {
                     if !is_stream_target(target) {
                         return Err(path_err(format!("bad telemetry stream target {target:?}")));
