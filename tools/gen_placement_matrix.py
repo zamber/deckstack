@@ -48,6 +48,14 @@ DS-158: the preview webapp embeds NO copy anymore (placement is daemon-owned) �
 clients/preview-web/placement-matrix.json was deleted and is not a sync target;
 --check fails if it reappears.
 
+DS-172 (2026-11-29): owner-ground-truth rot pins (OWNER_ROT_PINS) — keys@1-3-2
+and keys@1-4-3 at the top-right connector cell (5,0) are rot 90, not the
+session-label-derived 0 (screens pointed left after a 90 deg rotation; see
+docs/tickets/2026-11-29-ds172-matrix-rot-audit.md). PINNED_CELLS relaxes the
+outward-corner rule for those cells (the indicator may sit at the cell's
+center-facing corner at top-row cells; the DS-143 horizontal-edge reading was
+taken under the mirrored camera).
+
 Run: python3 tools/gen_placement_matrix.py [--check]
   --check   validate only (cross-checks + DS-143 invariant audit), do not write
 """
@@ -86,6 +94,27 @@ I0 = {"keys": "TL", "knobs": "TR", "faders": "TR", "rollers": "TR", "dial": "TR"
 OPP = {"TL": "BR", "BR": "TL", "TR": "BL", "BL": "TR"}
 CCW = {"TL": "BL", "BL": "BR", "BR": "TR", "TR": "TL"}  # corner cycle under +90 deg CCW
 
+# DS-172 (2026-11-29, owner ground truth, no camera — the camera feed is
+# mirrored and muddied the DS-143 reading): keys@1-3-2 seated on the TOP edge
+# (connector cell (5,0)) rotated 90 deg rendered its screen pointing LEFT with
+# the old "derived" rot 0 (salon pushes CW=(rot-90)%360: rot 0 -> 90 CCW = left).
+# The correct rot is 90 (pushed 0 = upright). The old value came from the
+# session-relative sweep label ("top-right, keys vertical"). Cross-slot
+# arithmetic agrees: keys@1-3-4 (bottom-right r90 port) is verified rot 90, and
+# slot 1-4-3 is the top-right r90 port (knobs@1-4-3 = 90), so keys@1-4-3 = 90.
+# These pins are applied AFTER rederive_rotations (final authority) and their
+# cells are treated as ambiguous by outward_corners (PINNED_CELLS) because the
+# DS-143 outward-corner reading is not a necessary condition at top-row cells:
+# the indicator can sit at the cell's center-facing corner there (diagonally
+# opposite the plug at the deck-edge corner).
+OWNER_ROT_PINS = {
+    "keys@1-3-2": 90,  # owner GT 2026-11-29 19:55 (ticket docs/tickets/2026-11-29-ds172-matrix-rot-audit.md)
+    "keys@1-4-3": 90,  # cross-slot: TR r90 port; knobs@1-4-3 = 90, keys@1-3-4 (BR r90) = 90 verified
+}
+PINNED_CELLS = {("keys", 5, 0)}
+PIN_SOURCE = ("DS-172 owner ground truth / cross-slot r90-port arithmetic "
+              "(docs/tickets/2026-11-29-ds172-matrix-rot-audit.md)")
+
 
 def rot_corner(corner, rot):
     for _ in range(rot // 90):
@@ -114,13 +143,19 @@ def keeps_cell_on_base(kind, col, row, rot, cols=6, rows=4):
 CORNER_IDX = {"TL": 0, "TR": 1, "BR": 2, "BL": 3}
 
 
-def outward_corners(col, row, cols=6, rows=4):
+def outward_corners(col, row, cols=6, rows=4, kind=None):
     """The outward-pointing grid corners at a connector cell. A GRID-CORNER cell
     (one of the four corners of the base) is unambiguous: the outward corners are
     the two corners of its horizontal deck edge (top edge for row 0, bottom edge
     for the last row). Non-corner cells (edge-middle connectors, interior) are
     ambiguous — the indicator rule in top_left_from_connector picks the corner
-    that keeps the footprint on the base."""
+    that keeps the footprint on the base. DS-172: PINNED_CELLS are treated as
+    ambiguous too — at top-row cells the owner-verified seating puts the
+    indicator at the cell's center-facing corner (diagonally opposite the plug
+    at the deck-edge corner), so the horizontal-edge reading is not necessary
+    there."""
+    if kind is not None and (kind, col, row) in PINNED_CELLS:
+        return None
     on_top = row <= 0
     on_bottom = row >= rows - 1
     on_left = col <= 0
@@ -150,7 +185,7 @@ def invariant_rots(kind, col, row, cols=6, rows=4):
     the module's outward corner; the plug sits diagonally opposite at the
     center-nearest corner). Ambiguous (edge-middle/interior) cells: any
     rotation whose indicator-corner placement keeps >= 1 cell on the base."""
-    ow = outward_corners(col, row, cols, rows)
+    ow = outward_corners(col, row, cols, rows, kind)
     if ow is not None:
         rots = [r for r in (0, 90, 180, 270) if rot_corner(I0[kind], r) in ow]
     else:
@@ -301,11 +336,15 @@ def rot_family(existing, kind, slot, cell):
     else rot 0. Returns {"rot": r} or {"rotations": [...]}."""
     rots = []
     for key, e in existing.items():
+        if key in OWNER_ROT_PINS:
+            continue  # DS-172: owner pins must not leak into other entries' families (idempotent rebuilds)
         k, _, s = key.partition("@")
         if k == kind and (e.get("col"), e.get("row")) == cell and e.get("confidence") in SWEPT_CONFIDENCES:
             rots += list(e.get("rotations") or [e.get("rot", 0)])
     if not rots:
         for key, e in existing.items():
+            if key in OWNER_ROT_PINS:
+                continue
             k, _, s = key.partition("@")
             if s == slot and e.get("confidence") in SWEPT_CONFIDENCES:
                 rots += list(e.get("rotations") or [e.get("rot", 0)])
@@ -342,6 +381,22 @@ def build_matrix(existing):
                 key, cell, entry.get("rot", entry.get("rotations")), DERIVED_CONFIDENCE))
     out, fixed = rederive_rotations(out)
     report.extend("DS-143 rotation re-anchored: " + f for f in fixed)
+    # DS-172: owner-ground-truth pins are the final authority (applied after
+    # re-derivation; their cells are ambiguous in invariant_rots via
+    # PINNED_CELLS, so the pins also pass the invariant audit).
+    for key, rot in OWNER_ROT_PINS.items():
+        if key in out:
+            e = out[key]
+            e.pop("rotations", None)
+            e["rot"] = rot
+            # upgrade to verified only when the entry was sweep-observed (in a
+            # CSV) — validate_matrix check 4 requires non-CSV keys to keep
+            # confidence verified-camera/derived-arithmetic
+            if e.get("confidence") in SWEPT_CONFIDENCES:
+                e["confidence"] = "verified"
+            e["source"] = PIN_SOURCE
+            report.append("DS-172 owner pin: %s -> rot %d (cell (%d,%d))" % (
+                key, rot, e["col"], e["row"]))
     return out, report
 
 

@@ -202,6 +202,23 @@ README:
   space"); the README warns the last rollers round is best-effort, so the entry keeps the
   rot90cw connector cell (4,3) and lists `"rotations": [90, 270]`.
 
+### DS-172 rotation pins (2026-11-29, owner ground truth, no camera)
+
+Ticket `docs/tickets/2026-11-29-ds172-matrix-rot-audit.md`. The owner rotated the keys
+module 90 deg and seated it on the TOP edge (slot `1-3-2`, connector cell (5,0)); with the
+old `"derived"` rot 0 the keys screen rendered pointing LEFT (salon pushes CW
+`(rot-90)%360`: rot 0 -> 90 CCW = left). **keys@1-3-2 is rot 90** (pushed 0 = upright),
+now pinned in `tools/gen_placement_matrix.py` (`OWNER_ROT_PINS`, confidence `verified`).
+Cross-slot arithmetic agrees: `keys@1-3-4` (bottom-right r90 port) is verified rot 90, and
+slot `1-4-3` is the top-right r90 port (`knobs@1-4-3` = 90), so **keys@1-4-3 is rot 90**
+too (was derived-arithmetic rot 0; pinned, keeps confidence `derived-arithmetic` + `source`).
+The DS-143 outward-corner rule is relaxed for the pinned cell (`PINNED_CELLS`): at top-row
+cells the indicator can sit at the cell's center-facing corner (diagonally opposite the plug
+at the deck-edge corner) — the horizontal-edge reading was taken under the mirrored camera.
+Audit of all 135 entries (invariant + verified refs + owner GT + cross-slot): no other
+entry changed. Stale-salon hypothesis disproved: salon `:8766/state.json` matched the
+daemon placement (source=event) at every sampled rev.
+
 ### Disagreements with upstream `slots.generated.json`
 
 - Upstream encodes the same connector slots but on a 4x6 **portrait** grid (vertical base)

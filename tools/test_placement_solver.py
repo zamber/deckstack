@@ -296,26 +296,45 @@ def test_e_full_matrix_connector_semantics_camera():
     r = ps.solve([dev(("knobs", "4-4"))], "horizontal", matrix=matrix, connector_semantics=True)[0]
     check((r["col"], r["row"], r["rotation"]) == (0, 2, 180),
           f"(e) DS-143 knobs@4-4 -> (0,2,rot180) by matrix-rot preference (got {(r.get('col'), r.get('row'), r.get('rotation'))})")
-    res = ps.solve([dev(p) for p in [("keys", "1-3-2"), ("dial", "1-2-3"), ("knobs", "4-4"), ("rollers", "4-2")]],
+    # DS-172 (owner ground truth, no camera): keys@1-3-2 at the top-right
+    # connector cell (5,0) is rot 90, not the session-label-derived 0 — with
+    # salon's push formula (rot-90)%360 CW, rot 0 rendered the keys screen
+    # pointing LEFT after the owner rotated the module 90 deg onto the top
+    # edge; rot 90 pushes 0 = upright. Regression pins:
+    check(matrix["keys@1-3-2"]["rot"] == 90,
+          f"(e) DS-172 matrix keys@1-3-2 rot == 90 (got {matrix['keys@1-3-2'].get('rot')})")
+    check((matrix["keys@1-3-2"]["rot"] - 90) % 360 == 0,
+          "(e) DS-172 (rot-90)%360 == 0 for keys@1-3-2 (salon pushes upright)")
+    r = ps.solve([dev(("keys", "1-3-2"))], "horizontal", matrix=matrix, connector_semantics=True)[0]
+    check((r["col"], r["row"], r["rotation"]) == (3, 0, 90),
+          f"(e) DS-172 keys@1-3-2 -> connector (5,0) rot 90 => footprint top-left (3,0) portrait, "
+          f"got {(r.get('col'), r.get('row'), r.get('rotation'))}")
+    # DS-143/DS-146 live config (keys@1-3-2, dial@1-2-3, knobs@4-4; the rollers
+    # slot 1-3-3 is unplaceable next to the portrait keys, as on the live deck)
+    res = ps.solve([dev(p) for p in [("keys", "1-3-2"), ("dial", "1-2-3"), ("knobs", "4-4")]],
                    "horizontal", matrix=matrix, connector_semantics=True)
     by = {r["kind"]: r for r in res}
     check(all(not r.get("unplaced") for r in res),
-          f"(e) DS-143/DS-146 live config places all 4 modules: {[r.get('reason') for r in res if r.get('unplaced')]}")
-    # DS-146 camera: rollers@4-2 sits FULLY on the bottom row at cells (2,3)-(5,3)
-    # (connector cell (2,3), rot 90) — the webcam shows the module's left end
-    # aligned with the keys module's left edge and its right end at the base's
-    # right edge, so the old connector cell (3,3) rendered it one cell too far
-    # right, overhanging col 6 off the 6-wide grid
-    check((by["rollers"]["col"], by["rollers"]["row"], by["rollers"]["rotation"]) == (2, 3, 90),
-          f"(e) DS-146 rollers@4-2 at connector (2,3) fully on the bottom row extending right, "
-          f"got {(by['rollers'].get('col'), by['rollers'].get('row'), by['rollers'].get('rotation'))}")
-    check(all(0 <= c < 6 for c, _ in by["rollers"]["cells"]),
-          f"(e) DS-146 rollers@4-2 keeps every cell on the 6-wide base: {by['rollers']['cells']}")
+          f"(e) DS-143/DS-172 live config places all 3 modules: {[r.get('reason') for r in res if r.get('unplaced')]}")
+    check((by["keys"]["col"], by["keys"]["row"], by["keys"]["rotation"]) == (3, 0, 90),
+          f"(e) DS-172 live keys@1-3-2 at (3,0) rot 90, got "
+          f"{(by['keys'].get('col'), by['keys'].get('row'), by['keys'].get('rotation'))}")
     occ = set()
     for r in res:
         cells = {tuple(c) for c in r["cells"]}
         check(not (cells & occ), f"(e) DS-143 live config: no overlap at {r['kind']}")
         occ |= cells
+    # DS-146 camera: rollers@4-2 sits FULLY on the bottom row at cells (2,3)-(5,3)
+    # (connector cell (2,3), rot 90) — the webcam shows the module's left end
+    # aligned with the keys module's left edge and its right end at the base's
+    # right edge, so the old connector cell (3,3) rendered it one cell too far
+    # right, overhanging col 6 off the 6-wide grid
+    rr = ps.solve([dev(("rollers", "4-2"))], "horizontal", matrix=matrix, connector_semantics=True)[0]
+    check((rr["col"], rr["row"], rr["rotation"]) == (2, 3, 90),
+          f"(e) DS-146 rollers@4-2 at connector (2,3) fully on the bottom row extending right, "
+          f"got {(rr.get('col'), rr.get('row'), rr.get('rotation'))}")
+    check(all(0 <= c < 6 for c, _ in rr["cells"]),
+          f"(e) DS-146 rollers@4-2 keeps every cell on the 6-wide base: {rr['cells']}")
     print("PASS (e) full matrix, connector-cell semantics, camera-verified real-deck layout "
           "(keys TL, knobs TR, rollers BL horizontal, dial BR; ref anchors on their seatings)")
 

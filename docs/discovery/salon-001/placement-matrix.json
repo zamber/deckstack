@@ -406,9 +406,10 @@
   },
   "keys@1-3-2": {
     "col": 5,
-    "confidence": "derived",
-    "rot": 0,
-    "row": 0
+    "confidence": "verified",
+    "rot": 90,
+    "row": 0,
+    "source": "DS-172 owner ground truth / cross-slot r90-port arithmetic (docs/tickets/2026-11-29-ds172-matrix-rot-audit.md)"
   },
   "keys@1-3-3": {
     "col": 2,
@@ -437,8 +438,9 @@
   "keys@1-4-3": {
     "col": 5,
     "confidence": "derived-arithmetic",
-    "rot": 0,
-    "row": 0
+    "rot": 90,
+    "row": 0,
+    "source": "DS-172 owner ground truth / cross-slot r90-port arithmetic (docs/tickets/2026-11-29-ds172-matrix-rot-audit.md)"
   },
   "keys@2-1": {
     "col": 3,
