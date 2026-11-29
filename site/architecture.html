@@ -47,7 +47,9 @@
       <li><a href="#planes">Control plane and frame plane</a></li>
       <li><a href="#flow">Input to behaviour</a></li>
       <li><a href="#state">State and revisions</a></li>
+      <li><a href="#devices">Devices and placement</a></li>
       <li><a href="#write-path">Write path and policy</a></li>
+      <li><a href="#ops">Operations and storm guards</a></li>
       <li><a href="#crates">Crates</a></li>
       <li><a href="#size">Size</a></li>
     </ul>
@@ -148,6 +150,16 @@
     state transactions and zero <code>/controls</code> events per frame.</p>
     <p>The writer sends a picture whole. It replaces only the waiting slot and never the
     frame in flight. Abandoning a chunked transfer tears the image on the module.</p>
+    <p>The writer also skips redundant device writes. Each encoded frame is hashed
+    (sha256) and compared with the last frame actually sent to that module target. An
+    identical frame skips the device write and is counted in
+    <code>/telemetry/frames/&lt;target&gt;.skipped_unchanged</code>, while the
+    preview-visible last frame still updates. A heartbeat resends the last frame at most
+    every 5 seconds (<code>sent_heartbeat</code>), and a device (re)connect resends it
+    once unconditionally because the device cache is cold. Dedup applies only when
+    picking the next frame, so an in-flight transfer is never abandoned. Producers and
+    <code>/preview</code> consumers see no change; the dedup happens only at the
+    device-write step.</p>
 
     <h2 id="flow">Input to behaviour</h2>
     <p>A key press becomes an input report. The router looks up bindings for the topic. A
@@ -214,6 +226,33 @@
     <p>Frames live outside this document. They are not state, they do not bump
     <code>rev</code>, and they do not appear in <code>/controls</code> subscriptions.</p>
 
+    <h2 id="devices">Devices and placement</h2>
+    <p><code>/devices</code> is keyed by USB serial and carries one entry per module,
+    including the base. The daemon solves each module's grid placement once and stores it
+    on the entry, so consumers do not run their own solver:</p>
+    <pre><code>{"MHKB03AA221252301767": {"kind": "knobs", "pid": 514, "slot": "1-4-3",
+  "position": 78, "orientation": "horizontal", "connection": "connected",
+  "last_seen_rev": 554367,
+  "placement": {"col": 4, "row": 0, "rot": 90, "grid": {"cols": 6, "rows": 4}, "base": "horizontal"}}}
+</code></pre>
+    <p><code>placement</code> is null when the module is unplaceable or disconnected, and
+    <code>placement_reason</code> says why when the reason is known. The same placement is
+    republished as a topic event
+    <code>deck/device/&lt;serial&gt;/placement</code> on connect, move and base
+    orientation change, with payload
+    <code>{"kind","slot","placement":{…}|null,"reason"?}</code>.</p>
+    <p>The grid is 6 columns by 4 rows when the base lies flat. A vertical base
+    transposes it to 4 by 6 and shifts every module's <code>rot</code> by 90 degrees. The
+    module footprints in cells are keys 4x3, knobs 2x2, dial 2x2, rollers 1x4, faders 2x4.
+    A module can overhang the base edge but keeps at least one cell on the base.</p>
+    <p><code>rot</code> is CCW-positive in degrees. SVG and CSS consumers apply
+    <code>rotate(-rot)</code>. The platform streams each screen's raw, unrotated,
+    module-local frame; the consumer rotates it by <code>placement.rot</code> when
+    displaying it. Reconnects are advertised the same way: a reseated module produces
+    <code>deck/device/&lt;serial&gt;/disconnected</code> then
+    <code>connected</code> (or <code>moved</code> for a slot change) within about 2
+    seconds, and its <code>/devices</code> entry flips in the same window.</p>
+
     <h2 id="write-path">Write path and policy</h2>
     <p><code>ds-device</code> is the only path to HID. The protocol crate makes forbidden
     commands unrepresentable, and the device layer checks the policy document before any
@@ -225,13 +264,29 @@
       <li>Tokens carry the scopes <code>read</code>, <code>mutate</code> and <code>admin</code>. The install token is admin. Scoped tokens are defined by the contract, and the <code>ds token</code> verb that issues them is later-phase.</li>
     </ul>
 
+    <h2 id="ops">Operations and storm guards</h2>
+    <p>The operator guide is <a href="https://github.com/zamber/deckstack/blob/main/docs/runbook.md">docs/runbook.md</a>:
+    starting the daemon, the <code>/preview</code> surface, and the event-storm response
+    procedure. Open work items live in
+    <a href="https://github.com/zamber/deckstack/tree/main/docs/tickets">docs/tickets/</a>.</p>
+    <p>The daemon guards itself against event storms. The router sheds events above a
+    per-topic rate cap and counts the drops in
+    <code>/telemetry/router</code> (<code>events_emitted</code>,
+    <code>events_shed</code>, <code>storm_windows</code>, <code>storm_active</code>), and
+    derived events such as placement and orientation are republished only when the
+    derived value actually changed. The <code>tools/stormguard.py</code> watcher samples
+    journal and event rates and publishes <code>deck/system/storm-detected</code> when a
+    unit spikes. It never restarts anything during a storm.</p>
+
     <h2 id="crates">Crates</h2>
-    <p>Nine library crates and five binaries. Dependencies point down, with two
+    <p>Eleven library crates and five binaries. Dependencies point down, with two
     exceptions: the binaries also use <code>ds-ipc</code> directly, and
-    <code>ds-bench</code> uses every crate.</p>
+    <code>ds-bench</code> uses every crate. <code>ds-ambilight</code> and
+    <code>ds-render</code> are peer processes: they use <code>ds-client</code> and never
+    touch HID.</p>
 
     <div class="diagram">
-      <svg viewBox="0 0 1040 340" role="img" aria-label="Crate layers. Binaries ds, ds-mcp, ds-focus, ds-vdev and ds-vdevctl sit on front ends ds-client and ds-plugin-sdk. The core holds ds-daemon, ds-state, ds-device, ds-ipc and ds-vdev. The foundation is ds-protocol, which wraps the upstream mh-protocol and mh-device crates.">
+      <svg viewBox="0 0 1040 340" role="img" aria-label="Crate layers. Binaries ds, ds-mcp, ds-focus, ds-vdev and ds-vdevctl sit on front ends ds-client and ds-plugin-sdk, with peer helpers ds-ambilight and ds-render. The core holds ds-daemon, ds-state, ds-device, ds-ipc and ds-vdev. The foundation is ds-protocol, which wraps the upstream mh-protocol and mh-device crates.">
         <rect class="band" x="20" y="10" width="1000" height="58" rx="10"/>
         <text class="band-label" x="34" y="28">binaries</text>
         <rect class="node-box" x="40" y="32" width="150" height="30" rx="6"/><text class="node-sub" x="115" y="52" text-anchor="middle">ds</text>
@@ -243,9 +298,11 @@
         <line class="flow" x1="40" y1="68" x2="40" y2="86"/><polygon class="flow-head" points="40,90 35,81 45,81"/>
 
         <rect class="band" x="20" y="90" width="1000" height="58" rx="10"/>
-        <text class="band-label" x="34" y="108">front ends</text>
-        <rect class="node-box" x="40" y="112" width="200" height="30" rx="6"/><text class="node-sub" x="140" y="132" text-anchor="middle">ds-client</text>
-        <rect class="node-box" x="260" y="112" width="200" height="30" rx="6"/><text class="node-sub" x="360" y="132" text-anchor="middle">ds-plugin-sdk</text>
+        <text class="band-label" x="34" y="108">front ends and peer helpers</text>
+        <rect class="node-box" x="40" y="112" width="170" height="30" rx="6"/><text class="node-sub" x="125" y="132" text-anchor="middle">ds-client</text>
+        <rect class="node-box" x="225" y="112" width="170" height="30" rx="6"/><text class="node-sub" x="310" y="132" text-anchor="middle">ds-plugin-sdk</text>
+        <rect class="node-box" x="410" y="112" width="170" height="30" rx="6"/><text class="node-sub" x="495" y="132" text-anchor="middle">ds-ambilight</text>
+        <rect class="node-box" x="595" y="112" width="170" height="30" rx="6"/><text class="node-sub" x="680" y="132" text-anchor="middle">ds-render</text>
 
         <line class="flow" x1="40" y1="148" x2="40" y2="166"/><polygon class="flow-head" points="40,170 35,161 45,161"/>
 
@@ -271,20 +328,22 @@
       <table>
         <thead><tr><th>Crate or binary</th><th class="num">Lines</th><th>Depends on</th><th>Role</th></tr></thead>
         <tbody>
-          <tr><td><code>ds-daemon</code></td><td class="num">20,972</td><td>state, ipc, device, protocol</td><td>state document, router, frame writer, plugin host</td></tr>
-          <tr><td><code>ds-device</code></td><td class="num">4,993</td><td>protocol, mh-device</td><td>HID reports, chunking, the safety check</td></tr>
+          <tr><td><code>ds-daemon</code></td><td class="num">27,705</td><td>state, ipc, device, protocol</td><td>state document, router, frame writer, plugin host, placement solver</td></tr>
+          <tr><td><code>ds-device</code></td><td class="num">7,154</td><td>protocol, mh-device</td><td>HID reports, chunking, placement, the safety check</td></tr>
+          <tr><td><code>ds-ambilight</code></td><td class="num">5,614</td><td>client, ipc</td><td>peer process: frames in, LED colours out</td></tr>
+          <tr><td><code>ds-render</code></td><td class="num">4,116</td><td>client, ipc</td><td>peer process: wgpu renderer for the keys and dial screens</td></tr>
           <tr><td><code>ds-ipc</code></td><td class="num">4,495</td><td>none</td><td>NDJSON framing, DSF1 frames, schema validation</td></tr>
           <tr><td><code>ds-plugin-sdk</code></td><td class="num">2,822</td><td>none</td><td>Rust SDK for plugin processes</td></tr>
-          <tr><td><code>ds-state</code></td><td class="num">2,740</td><td>none</td><td>paths, revisions, subscriptions</td></tr>
-          <tr><td><code>ds-vdev</code></td><td class="num">2,306</td><td>device, protocol</td><td>virtual device with the same report protocol</td></tr>
+          <tr><td><code>ds-vdev</code></td><td class="num">2,909</td><td>device, protocol</td><td>virtual device with the same report protocol</td></tr>
+          <tr><td><code>ds-state</code></td><td class="num">2,742</td><td>none</td><td>paths, revisions, subscriptions</td></tr>
           <tr><td><code>ds-bench</code></td><td class="num">1,872</td><td>every crate</td><td>latency and throughput benchmark</td></tr>
-          <tr><td><code>ds-client</code></td><td class="num">687</td><td>ipc</td><td>client library used by the binaries</td></tr>
+          <tr><td><code>ds-client</code></td><td class="num">687</td><td>ipc</td><td>client library used by the binaries and the peer helpers</td></tr>
           <tr><td><code>ds-protocol</code></td><td class="num">269</td><td>mh-protocol</td><td>shared device types</td></tr>
-          <tr><td><code>ds</code> (bin)</td><td class="num">5,491</td><td>ds-client, ds-ipc</td><td>the CLI</td></tr>
+          <tr><td><code>ds</code> (bin)</td><td class="num">5,515</td><td>ds-client, ds-ipc</td><td>the CLI</td></tr>
           <tr><td><code>ds-mcp</code> (bin)</td><td class="num">2,703</td><td>ds-client, ds-ipc</td><td>MCP server over stdio</td></tr>
-          <tr><td><code>ds-focus</code> (bin)</td><td class="num">1,990</td><td>ds-client, ds-ipc, zbus, wayland</td><td>publishes the focused window</td></tr>
+          <tr><td><code>ds-focus</code> (bin)</td><td class="num">2,078</td><td>ds-client, ds-ipc, zbus, wayland</td><td>publishes the focused window</td></tr>
           <tr><td><code>ds-vdev</code> (bin)</td><td class="num">191</td><td>ds-vdev</td><td>virtual device entry point</td></tr>
-          <tr><td><code>ds-vdevctl</code> (bin)</td><td class="num">167</td><td>ds-vdev</td><td>drives input on the virtual device</td></tr>
+          <tr><td><code>ds-vdevctl</code> (bin)</td><td class="num">198</td><td>ds-vdev</td><td>drives input on the virtual device</td></tr>
         </tbody>
       </table>
     </div>
@@ -297,23 +356,24 @@
 
 area                      rust    python      docs       web     shell    config     total
 ------------------------------------------------------------------------------------------
-crates/ds-daemon         20698       169         .         .         .       105     20972
-crates/ds-device          4956         .         .         .         .        37      4993
+crates/ds-daemon         27431       169         .         .         .       105     27705
+crates/ds-device          6250         .       904         .         .         .      7154
+crates/ds-ambilight       5342         .       241         .         .        31      5614
+crates/ds-render          3885         .       198         .         .        33      4116
 crates/ds-ipc             4472         .         .         .         .        23      4495
 crates/ds-plugin-sdk      2606         .       190         .         .        26      2822
-crates/ds-state           2717         .         .         .         .        23      2740
-crates/ds-vdev            2268         .         .         .         .        38      2306
+crates/ds-vdev            2871         .         .         .         .        38      2909
+crates/ds-state           2719         .         .         .         .        23      2742
 crates/ds-bench           1834         .         .         .         .        38      1872
 crates/ds-client           669         .         .         .         .        18       687
 crates/ds-protocol         241         .         .         .         .        28       269
-bins/ds                   5461         .         .         .         .        30      5491
+bins/ds                   5485         .         .         .         .        30      5515
 bins/ds-mcp               2678         .         .         .         .        25      2703
-bins/ds-focus             1957         .         .         .         .        33      1990
-tests                       2902     15405       440       447       211        58     19463
-docs                         .         .      6176         .         .         .      6176
-plugins-py                   .      2730       122         .         .        30      2882
+bins/ds-focus             2045         .         .         .         .        33      2078
+tests                       2917     17853       440       471       211       119     22011
+docs                         .       294     14349       100         .     10705     25448
 ------------------------------------------------------------------------------------------
-total                    53775     22194      7948       447       700      2154     87218</code></pre>
+total                    71792     29843     16645      2230      1184     14226    135920</code></pre>
     <p>The table is trimmed here. Run the command for the complete split, including root
     files, clients, examples and schemas.</p>
   </main>

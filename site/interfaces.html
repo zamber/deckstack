@@ -45,9 +45,11 @@
     <ul class="toc">
       <li><a href="#cli">CLI</a></li>
       <li><a href="#control">Control plane</a></li>
+      <li><a href="#devices">Devices, placement and lights</a></li>
       <li><a href="#frames">Frame plane</a></li>
       <li><a href="#plugins">Plugins</a></li>
       <li><a href="#agents">Agents</a></li>
+      <li><a href="#consumer">Build a consumer</a></li>
     </ul>
 
     <h2 id="cli">CLI</h2>
@@ -71,7 +73,7 @@ ds describe &lt;path&gt;</code></pre>
           <tr><td><code>schema</code> <code>describe</code></td><td>self-description for agents and for people</td><td>works</td></tr>
           <tr><td><code>status</code> <code>daemon</code></td><td>daemon status, start, stop</td><td>works</td></tr>
           <tr><td><code>bind</code> <code>unbind</code></td><td>append or remove a binding on an event topic</td><td>works</td></tr>
-          <tr><td><code>stream</code></td><td><code>push</code>, <code>stats</code>, <code>stop</code> for the frame plane</td><td>push is wired, the daemon does not bind the frame socket yet</td></tr>
+          <tr><td><code>stream</code></td><td><code>push</code>, <code>stats</code>, <code>stop</code> for the frame plane</td><td>works; the daemon binds <code>stream.sock</code></td></tr>
           <tr><td><code>emit</code> <code>events</code> <code>plugin</code> <code>token</code></td><td>later-phase verbs</td><td>refused with exit 1</td></tr>
         </tbody>
       </table>
@@ -142,6 +144,41 @@ ds describe /controls/keys/0/image</code></pre>
     <code>E_SCOPE</code>. A plugin request for a capability the manifest did not declare
     fails with <code>E_CAP</code>.</p>
 
+    <h2 id="devices">Devices, placement and lights</h2>
+    <p><code>/devices</code> is keyed by USB serial. The daemon solves the grid placement
+    for every seated module, so a consumer reads it instead of running a solver:</p>
+    <pre><code>{"MHKB03AA221252301767": {"kind": "knobs", "pid": 514, "slot": "1-4-3",
+  "position": 78, "orientation": "horizontal", "connection": "connected",
+  "last_seen_rev": 554367,
+  "placement": {"col": 4, "row": 0, "rot": 90, "grid": {"cols": 6, "rows": 4}, "base": "horizontal"}}}
+</code></pre>
+    <p>Subscribe to <code>/devices</code> for state events and to
+    <code>/deck/device/*</code> for lifecycle topics. The events are
+    <code>connected</code>, <code>disconnected</code>, <code>moved</code>,
+    <code>orientation</code> and <code>placement</code>. A reseat arrives within about 2
+    seconds as <code>disconnected</code> then <code>connected</code>, or as
+    <code>moved</code> when the same serial changes slot. On <code>/preview/ws</code> the
+    same data flows as <code>op:"event"</code> frames:</p>
+    <pre><code>{"id":1,"op":"subscribe","path":"/devices"}
+{"id":2,"op":"subscribe","path":"/deck/device/*"}
+{"op":"event","path":"/devices/MHKB03AA221252301767","rev":554368,"value":{"kind":"knobs","pid":514,"slot":"1-2-3","position":70,"orientation":"horizontal","connection":"connected","last_seen_rev":554368}}
+{"op":"event","topic":"deck/device/MHKB03AA221252301767/placement","path":"/deck/device/MHKB03AA221252301767/placement","ts_ms":1732000003100,"payload":{"kind":"knobs","slot":"1-2-3","placement":{"col":0,"row":0,"rot":0,"grid":{"cols":6,"rows":4},"base":"horizontal"}}}}</code></pre>
+    <p><code>rot</code> is CCW-positive; apply <code>rotate(-rot)</code> in SVG. Screens
+    stream raw unrotated frames, and the consumer rotates by <code>placement.rot</code>
+    when displaying.</p>
+    <p>Lights are plain state paths, readable and writable by any peer:</p>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>Path</th><th>Shape</th></tr></thead>
+        <tbody>
+          <tr><td><code>/controls/knobs/&lt;0-2&gt;/led</code>, <code>/controls/faders/&lt;0-4&gt;/led</code></td><td><code>{"mode","color":"#rrggbb","brightness":0-100}</code></td></tr>
+          <tr><td><code>/controls/base/led</code></td><td>one RGB zone for the whole base rim</td></tr>
+          <tr><td><code>/controls/keys/&lt;0-14&gt;/brightness</code>, <code>/controls/dial/brightness</code></td><td>backlight percent 1-100</td></tr>
+          <tr><td><code>/controls/keys/&lt;0-14&gt;/image</code>, <code>/controls/dial/image</code></td><td>a visual: <code>{"kind":"color","value":"#rrggbb"}</code> or <code>{"kind":"file","path":…}</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+
     <h2 id="frames">Frame plane</h2>
     <p>Frames do not travel as JSON. <code>stream-open</code> on the control socket
     authorizes a target and a credit budget. The frames themselves go to
@@ -154,13 +191,15 @@ meta = {target, seq, ts_ms, format, w, h, frames, fps, loop, crc32,
 
     <p>Stream control lines on the same socket start with <code>DSctl</code>, so the two
     framings never mix. The producer respects credits. Each module queue holds one frame
-    in flight and one waiting frame. A new frame replaces the waiting one.</p>
+    in flight and one waiting frame. A new frame replaces the waiting one; the in-flight
+    frame is never dropped mid-transfer.</p>
 
-    <div class="note">
-      <p>The CLI exposes <code>ds stream push</code>, but the daemon in this tree does not
-      bind <code>stream.sock</code> yet. Treat the frame plane as specified and tested in
-      the vdev test setup, not as a finished path on hardware.</p>
-    </div>
+    <p>The writer hashes every encoded frame and skips the device write when it is
+    identical to the last frame sent to that target, with a 5 second heartbeat resend and
+    one unconditional resend on (re)connect. The counters are in
+    <code>/telemetry/frames/&lt;target&gt;</code>:
+    <code>sent</code>, <code>skipped_unchanged</code>, <code>sent_heartbeat</code>,
+    <code>dropped</code>.</p>
 
     <h2 id="plugins">Plugins</h2>
     <p>A plugin is a separate OS process with a manifest. The host starts it, speaks
@@ -263,6 +302,31 @@ sdk.serve(MANIFEST)</code></pre>
 
     <p>For any other language, the control socket is the interface. Open it, send
     <code>hello</code>, authenticate, and read or write state.</p>
+
+    <h2 id="consumer">Build a consumer</h2>
+    <p>A consumer is any peer process: a UI, a light helper, a renderer, an agent. Only
+    <code>ds-daemon</code> opens the hardware. The consumer reads state and events and
+    writes commands over the socket, or observes read-only over <code>/preview</code>.</p>
+    <pre><code>SOCK=$XDG_RUNTIME_DIR/deckstack/daemon.sock
+TOKEN=$(cat ~/.local/state/deckstack/token)
+{ printf '%s\n' \
+  '{"id":0,"op":"hello","protocol":1,"client":"my-consumer/1.0"}' \
+  "{\"id\":1,\"op\":\"auth\",\"token\":\"$TOKEN\"}" \
+  '{"id":2,"op":"get","path":"/devices"}' \
+  '{"id":3,"op":"subscribe","path":"/devices"}' \
+  '{"id":4,"op":"subscribe","path":"/deck/device/*"}' \
+  ; sleep 5; } | socat - UNIX-CONNECT:$SOCK</code></pre>
+    <p>The step-by-step guide with the placement, rotation and reconnect rules is
+    <a href="https://github.com/zamber/deckstack/blob/main/docs/contracts/consumers.md">docs/contracts/consumers.md</a>.
+    Contracts: <a href="https://github.com/zamber/deckstack/blob/main/docs/contracts/placement.md">placement</a>,
+    <a href="https://github.com/zamber/deckstack/blob/main/docs/contracts/preview.md">preview</a>,
+    <a href="https://github.com/zamber/deckstack/blob/main/docs/contracts/streaming.md">streaming</a>,
+    <a href="https://github.com/zamber/deckstack/blob/main/docs/contracts/actions.md">actions</a>,
+    <a href="https://github.com/zamber/deckstack/blob/main/docs/contracts/ipc.md">ipc</a>,
+    <a href="https://github.com/zamber/deckstack/blob/main/docs/contracts/state.md">state</a>,
+    <a href="https://github.com/zamber/deckstack/blob/main/docs/contracts/cli.md">cli</a>.
+    Operators: <a href="https://github.com/zamber/deckstack/blob/main/docs/runbook.md">docs/runbook.md</a>.
+    Open work: <a href="https://github.com/zamber/deckstack/tree/main/docs/tickets">docs/tickets/</a>.</p>
   </main>
 
   <footer class="site-footer">

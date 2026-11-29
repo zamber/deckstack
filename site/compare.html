@@ -89,13 +89,21 @@
         <h3>Two planes</h3>
         <p>Control is NDJSON. Frames are DSF1 binary records on a second socket. A frame
         push updates no durable state and bumps no revision, so queries keep answering
-        while the deck is streaming.</p>
+        while the deck is streaming. Identical frames skip the device write entirely,
+        with a 5 second heartbeat resend.</p>
       </div>
       <div class="card">
         <h3>State as a document</h3>
         <p>State lives at paths with a revision. A write can compare against
         <code>if_rev</code>. Subscriptions carry the revision that produced each event, so
         a client can detect a conflict or a gap.</p>
+      </div>
+      <div class="card">
+        <h3>Placement in the daemon</h3>
+        <p>The grid placement of every module is solved once in <code>ds-device</code> and
+        published at <code>/devices[*].placement</code> and on
+        <code>deck/device/&lt;serial&gt;/placement</code>. Consumers read it; they do not
+        run their own solver.</p>
       </div>
       <div class="card">
         <h3>Plugins as processes</h3>
@@ -108,40 +116,53 @@
         protocol. There is no privileged UI client in the alpha.</p>
       </div>
       <div class="card">
+        <h3>Storm guards</h3>
+        <p>The router sheds events above a per-topic cap and counts the drops in
+        <code>/telemetry/router</code>. Derived events republish only on change. A
+        watcher (<code>tools/stormguard.py</code>) alerts on
+        <code>deck/system/storm-detected</code> and never restarts anything during a
+        storm.</p>
+      </div>
+      <div class="card">
         <h3>Protocol reuse</h3>
         <p>The device protocol crates come from the upstream Rust project. deckstack adds
         process boundaries and a state contract around them instead of starting the
         hardware layer again.</p>
       </div>
     </div>
+    <p>The 2026-11-29 architecture comparison against the upstream Rust fork is in the
+    repository:
+    <a href="https://github.com/zamber/deckstack/blob/main/docs/reviews/2026-11-29-deckstack-vs-hubdeck-architecture.md">docs/reviews/2026-11-29-deckstack-vs-hubdeck-architecture.md</a>.</p>
 
     <h2 id="reference">The reference deck</h2>
-    <p><strong>salon-deck</strong> is the deck that runs on deckstack. It is 2,487 lines
-    of Python across five modules and their tests. The long-lived part is one process of
-    1,025 lines.</p>
+    <p>salon-deck is the deck that runs on deckstack. It is being split into a thin
+    Python UI app plus helper processes: the deck map reads daemon placement, and the
+    screen-glow lighting runs as a Rust peer process. None of it contains HID code or
+    device constants.</p>
 
     <div class="table-scroll">
       <table>
         <thead><tr><th>Layer</th><th>Where it runs</th><th>What it does</th></tr></thead>
         <tbody>
-          <tr><td>Device</td><td><code>ds-daemon</code> and <code>ds-device</code>, Rust</td><td>HID reports, screen encoding, LED writes, safety policy</td></tr>
+          <tr><td>Device</td><td><code>ds-daemon</code> and <code>ds-device</code>, Rust</td><td>HID reports, screen encoding, placement, LED writes, safety policy</td></tr>
           <tr><td>Bindings</td><td><code>ds-daemon</code></td><td>maps key, dial and roller topics to steps</td></tr>
-          <tr><td>Key images</td><td><code>salon_deck.py</code> and <code>deck_ui.py</code></td><td>composes labels and icons, writes them with <code>ds set --file</code></td></tr>
+          <tr><td>Key images</td><td>the salon-deck UI app</td><td>composes labels and icons, writes them with <code>ds set --file</code></td></tr>
+          <tr><td>Deck map</td><td>the salon-deck UI app, reading <code>/devices[*].placement</code></td><td>renders the modules on the grid</td></tr>
+          <tr><td>Ambilight</td><td>the Rust ambilight helper, a peer process</td><td>frames in, LED colours out through <code>/controls/*/led</code></td></tr>
           <tr><td>Lights</td><td>HueMux bridge over HTTP and WebSocket</td><td>rooms, scenes, favourites, brightness</td></tr>
           <tr><td>Focus</td><td><code>ds-focus</code></td><td>publishes <code>app/focus/changed</code></td></tr>
-          <tr><td>Screen colour</td><td><code>deck_screen.py</code></td><td>KWin ScreenShot2 capture, representative colour</td></tr>
-          <tr><td>Media and windows</td><td><code>deck_system.py</code></td><td>ydotool and gdbus for volume, media keys and window actions</td></tr>
+          <tr><td>Media and windows</td><td>the salon-deck UI app</td><td>ydotool and gdbus for volume, media keys and window actions</td></tr>
         </tbody>
       </table>
     </div>
 
-    <p>The Python side holds policy and composition. It contains no HID code and no device
-    constants. The Rust side owns the device and the state. The two meet at the socket.</p>
+    <p>The Python side holds policy and composition. The Rust side owns the device, the
+    state and the placement. The two meet at the socket.</p>
 
     <pre><code># a binding, written once through the CLI
-sd bind deck/control/keys.0/down --do '{"do":"emit","topic":"app/salon/key/0"}'
+ds bind deck/control/keys.0/down --do '{"do":"emit","topic":"app/salon/key/0"}'
 
-# the micro-app subscribes and composes
+# the app subscribes and composes
 for event in client.watch("app/salon/key/*"):
     client.set("/controls/keys/0/image", image_for(event))
 
@@ -158,18 +179,17 @@ for event in client.watch("app/salon/key/*"):
         <tbody>
           <tr><td>Python predecessor</td><td class="num">-</td><td class="num">-</td><td class="num">14,400</td><td><code>src/</code> only</td></tr>
           <tr><td>Tauri predecessor</td><td class="num">59,874</td><td class="num">22,531</td><td class="num">-</td><td>all Rust and TS/TSX outside <code>target/</code> and <code>node_modules/</code></td></tr>
-          <tr><td>deckstack</td><td class="num">53,775</td><td class="num">-</td><td class="num">6,905</td><td>Rust workspace. Python outside tests: SDK, client, examples, tools.</td></tr>
+          <tr><td>deckstack</td><td class="num">71,792</td><td class="num">-</td><td class="num">11,990</td><td>Rust workspace. Python outside tests: SDK, client, examples, tools.</td></tr>
         </tbody>
       </table>
     </div>
-    <p>deckstack also has 15,405 lines of Python conformance and end-to-end tests. That is
+    <p>deckstack also has 17,853 lines of Python conformance and end-to-end tests. That is
     where a large part of the verification lives, and it is why the Python number in the
     table excludes tests.</p>
 
     <h2 id="limits">Limits</h2>
     <ul>
       <li>Linux only. The device layer, the focus sender and the udev rules are Linux code.</li>
-      <li><code>ds stream push</code> exists, but the daemon does not bind <code>stream.sock</code> in this tree.</li>
       <li>The <code>emit</code>, <code>events</code>, <code>plugin</code> and <code>token</code> CLI verbs are later-phase and refused with exit 1.</li>
       <li>Plugin install is a file copy until <code>ds plugin install</code> lands.</li>
       <li>Hardware checks use a camera check against a specific panel. Another panel revision may need new goldens.</li>

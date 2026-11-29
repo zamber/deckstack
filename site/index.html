@@ -155,7 +155,9 @@
           <tr><td>Device writes</td><td>one writer path in <code>ds-device</code>. Every screen and LED write goes through it</td></tr>
           <tr><td>State</td><td>a JSON document with paths and revisions. Writes can compare against <code>if_rev</code>.</td></tr>
           <tr><td>Input to behaviour</td><td>bindings in the daemon: <code>set</code>, <code>emit</code>, <code>plugin</code>, <code>exec</code>, <code>sleep</code></td></tr>
-          <tr><td>Screen frames</td><td>binary DSF1 frames on <code>stream.sock</code>, one in flight and one waiting per module</td></tr>
+          <tr><td>Screen frames</td><td>binary DSF1 frames on <code>stream.sock</code>, one in flight and one waiting per module; identical frames skip the device write</td></tr>
+          <tr><td>Deck placement</td><td>solved by the daemon and exposed at <code>/devices[*].placement</code> and the <code>deck/device/&lt;serial&gt;/placement</code> topic</td></tr>
+          <tr><td>Lights</td><td><code>/controls/*/led</code> and brightness paths are plain state writes; any peer can set them</td></tr>
           <tr><td>Plugins</td><td>separate process, manifest, declared capabilities, host-mediated HTTP and state</td></tr>
           <tr><td>Agents</td><td>the same socket as the CLI: <code>ds-mcp</code>, <code>ds-py</code>, or any client you write</td></tr>
         </tbody>
@@ -163,11 +165,11 @@
     </div>
 
     <h2>The reference deck</h2>
-    <p><strong>salon-deck</strong> is the deck we run. It is 2,487 lines of Python across
-    five modules and their tests, 1,025 of them in one long-lived micro-app. It paints the
-    15 keys, maps the dial to volume and mute, the rollers to window and workspace scroll,
-    and drives the Salon lights through a HueMux bridge. It contains no HID code and no
-    device protocol constants.</p>
+    <p>salon-deck is the deck we run. It is a thin Python UI app plus helper processes. It
+    paints the 15 keys, maps the dial to volume and mute, the rollers to window and
+    workspace scroll, and drives the Salon lights through a HueMux bridge. The deck map
+    comes from the daemon placement API, and the screen-glow lighting moved to a Rust
+    helper. salon-deck contains no HID code and no device protocol constants.</p>
     <p>The bindings live in the daemon. Python subscribes to the topics they emit,
     composes key images, and writes them back through the daemon, which encodes and chunks
     the JPEG to the panel.</p>
@@ -196,14 +198,14 @@ ds set /controls/keys/0/image --file key0.png</code></pre>
       <table>
         <thead><tr><th>Part</th><th class="num">Lines</th><th>What it is</th></tr></thead>
         <tbody>
-          <tr><td>Rust</td><td class="num">53,775</td><td>9 crates and 5 binaries: daemon, device layer, IPC, state, plugin SDK, CLI, MCP bridge, focus sender, virtual device, bench</td></tr>
-          <tr><td>Python</td><td class="num">22,310</td><td>plugin SDK, Python client, conformance and end-to-end suites</td></tr>
-          <tr><td>Docs</td><td class="num">7,948</td><td>contracts, components, ADRs, discovery notes, reviews</td></tr>
+          <tr><td>Rust</td><td class="num">71,792</td><td>11 crates and 5 binaries: daemon, device layer, state, IPC, plugin SDK, protocol, client, virtual device, bench, ambilight helper, renderer, plus the CLI, MCP bridge, focus sender and vdev tools</td></tr>
+          <tr><td>Python</td><td class="num">29,843</td><td>plugin SDK, Python client, tools, and the conformance and end-to-end suites (17,853 of it tests)</td></tr>
+          <tr><td>Docs</td><td class="num">16,645</td><td>contracts, components, ADRs, runbook, tickets, discovery notes, reviews</td></tr>
         </tbody>
       </table>
     </div>
-    <p class="tagline">Counted with <code>git ls-files</code> at the 0.1.0 tag. The
-    per-crate split and the command that regenerates it are on the
+    <p class="tagline">Counted with <code>tools/sloc.py</code> on main. The per-crate
+    split and the command that regenerates it are on the
     <a href="architecture.html#size">architecture page</a>.</p>
 
     <h2>Try it</h2>
@@ -217,10 +219,24 @@ target/release/ds set /controls/keys/0/image --json '{"kind":"color","value":"#3
 target/release/ds bind deck/control/keys.0/down --do '{"do":"set","path":"/settings/dim","value":0.2}'
 target/release/ds daemon stop</code></pre>
 
+    <h2>Build a consumer</h2>
+    <p>Any program can be a deck client: read state, subscribe to topics, write commands.
+    The normative guide is
+    <a href="https://github.com/zamber/deckstack/blob/main/docs/contracts/consumers.md">docs/contracts/consumers.md</a>.
+    The contracts it points to:</p>
+    <ul class="toc">
+      <li><a href="https://github.com/zamber/deckstack/blob/main/docs/contracts/placement.md">placement.md</a>: <code>/devices</code>, the daemon-solved <code>placement</code> field, the <code>deck/device/*</code> topics, rotation and reconnect rules</li>
+      <li><a href="https://github.com/zamber/deckstack/blob/main/docs/contracts/preview.md">preview.md</a>: the read-only loopback <code>/preview</code> HTTP and WS surface for observers</li>
+      <li><a href="https://github.com/zamber/deckstack/blob/main/docs/contracts/streaming.md">streaming.md</a>: the frame plane, queue policy, device-edge frame dedup</li>
+      <li><a href="https://github.com/zamber/deckstack/blob/main/docs/contracts/actions.md">actions.md</a>: topic grammar and binding steps</li>
+      <li><a href="https://github.com/zamber/deckstack/blob/main/docs/contracts/ipc.md">ipc.md</a>, <a href="https://github.com/zamber/deckstack/blob/main/docs/contracts/state.md">state.md</a>, <a href="https://github.com/zamber/deckstack/blob/main/docs/contracts/cli.md">cli.md</a>: socket framing, the state document, the CLI</li>
+    </ul>
+    <p>Operators: <a href="https://github.com/zamber/deckstack/blob/main/docs/runbook.md">docs/runbook.md</a>.
+    Work items: <a href="https://github.com/zamber/deckstack/tree/main/docs/tickets">docs/tickets/</a>.</p>
+
     <h2>Limits</h2>
     <ul>
       <li>Linux only. The device layer, the focus sender and the udev rules are Linux code.</li>
-      <li><code>ds stream push</code> is wired in the CLI, but the daemon in this tree does not bind <code>stream.sock</code> yet.</li>
       <li><code>emit</code>, <code>events</code>, <code>plugin</code> and <code>token</code> are later-phase CLI verbs and are refused with exit 1. Events and plugin invocation work through bindings and the daemon.</li>
       <li>There is no web UI and no preset library. The daemon starts from an empty state document.</li>
     </ul>
@@ -228,7 +244,7 @@ target/release/ds daemon stop</code></pre>
     <h2>Read next</h2>
     <ul class="toc">
       <li><a href="architecture.html">Architecture: process model, planes, crates</a></li>
-      <li><a href="interfaces.html">Interfaces: CLI, IPC, plugins, agents</a></li>
+      <li><a href="interfaces.html">Interfaces: CLI, IPC, frames, plugins, agents</a></li>
       <li><a href="compare.html">Comparison: the two predecessors and the reference deck</a></li>
       <li><a href="https://github.com/zamber/deckstack/tree/main/docs">Design docs in the repository</a></li>
     </ul>
