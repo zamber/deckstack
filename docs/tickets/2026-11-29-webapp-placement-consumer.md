@@ -1,8 +1,9 @@
 # Ticket DS-156 — preview webapp consumes daemon placement (DS-149) with embedded-solver fallback
 
-Date: 2026-11-29. Type: feature (client). Status: **Open**. Depends on **DS-149**
-(daemon-owned placement); until DS-149 is deployed the fallback path is the only one
-that works, so both must ship together in the webapp.
+Date: 2026-11-29. Type: feature (client). Status: **Superseded** — landed as DS-156
+(`16699be`) with the embedded-solver fallback; the fallback is now deleted by **DS-158**
+(alpha break: no backwards compat — the webapp requires daemon placement from DS-149
+and shows an error state if absent).
 
 ## Scope
 

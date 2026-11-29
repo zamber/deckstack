@@ -1,6 +1,10 @@
 # Ticket DS-153 — GPU renderer as an intermediary process (research + plan)
 
-Date: 2026-11-29. Type: research + plan (no implementation in this ticket). Status: **Open**.
+Date: 2026-11-29. Type: research + plan (no implementation in this ticket). Status:
+**Superseded** — the prototype landed (`d7bfbd5`, `crates/ds-render`: wgpu shader-layer
+renderer as a peer process, CPU fallback, bench); productionization (content schema,
+layer library, render.json defaults, unit, README, bench rerun) is ticketed as
+**DS-161**.
 Origin: `docs/reviews/2026-11-29-deckstack-vs-hubdeck-architecture.md` §4 (gap 5):
 heavy pixel work must not run in the consumer's loop (salon-deck Python today). hubdeck's
 Rust fork renders deck-wide effects on the GPU via wgpu shader layers

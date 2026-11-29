@@ -1,6 +1,9 @@
 # Ticket DS-150 — decouple salon-deck into module surfaces
 
-Date: 2026-11-29. Type: refactor (salon-deck side). Status: **Open**.
+Date: 2026-11-29. Type: refactor (salon-deck side). Status: **Superseded** — the split is
+implemented with a breaking change (alpha: no backwards compat) by **DS-158** (local
+solver deleted, daemon-only placement) and **DS-160** (final split deploy: worktree
+unit, `placement.source=daemon` no fallback, `ds-antilight` backend).
 Origin: `docs/reviews/2026-11-29-deckstack-vs-hubdeck-architecture.md`
 §4 (gap 2): salon-deck is one bin bundling UI + placement + ambilight + bindings
 (`salon_deck.py`, `deck_map.py`, `deck_placement.py`, `deck_backlight.py`,
