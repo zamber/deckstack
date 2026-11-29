@@ -1,5 +1,7 @@
 # Ticket DS-143 — module rotation rendered 180° off vs hardware (knobs), plus current-config placement audit
 
+**Status: implemented** (2026-11-28, 2b8a5b6): matrix rotations re-anchored to the physical corner-indicator invariant; edge-connector placement fixed; camera evidence `docs/discovery/salon-001/ds143-*`.
+
 Date: 2026-11-29. Type: data + solver fix. Live repro: knobs at slot 4-4, base
 horizontal; webapp AND salon-deck show the knob triangle 180° off from the physical
 module (user rotated the module physically and the render then matched — that reseat

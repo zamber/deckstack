@@ -1,6 +1,6 @@
 # Ticket DS-154 — change-detected, on-demand frame push to the device
 
-Date: 2026-11-29. Type: feature (perf). Status: **Open**.
+Date: 2026-11-29. Type: feature (perf). Status: **Implemented** (2026-11-29, `506041d` on main): sha256 change detection at the device-write step (skip unchanged, never mid-send), 5 s heartbeat resend, cold-cache resend on reconnect, `/telemetry/frames/<target>/{sent,skipped_unchanged,sent_heartbeat,dropped}`.
 Owner requirement 2026-11-29: today the writer sends every queued frame to the module at
 up to the device rate even when the picture is identical — full-FPS chatter on the
 client→device link (~2.1 MB/s cap, `upstream/PROTOCOL.md:265`).

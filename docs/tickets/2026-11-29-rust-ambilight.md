@@ -1,6 +1,6 @@
 # Ticket DS-151 — Rust ambilight/backlight helper (crates/ds-ambilight)
 
-Date: 2026-11-29. Type: feature (new crate). Status: **Open**.
+Date: 2026-11-29. Type: feature (new crate). Status: **Implemented** (2026-11-29, `67487d6` on main): `crates/ds-antilight`/`ds-ambilight` tokio frame→LED peer over the daemon API; follow-ups landed as DS-159 (`a8b68cf`) and DS-165 (`0e76a8c`).
 Origin: `docs/reviews/2026-11-29-deckstack-vs-hubdeck-architecture.md` §4 (gap 3):
 salon-deck's ambilight runs video-capture → colour extraction → LED commands inside the
 Python asyncio loop = the CPU strain the owner observed (DS-145 measured the debug

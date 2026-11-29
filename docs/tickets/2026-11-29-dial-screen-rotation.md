@@ -4,6 +4,10 @@ Date: 2026-11-29. Type: bug fix in the salon-deck consumer (salon worktree
 `salon-002-ds112-port`). Ownership: salon worktree `deck_ui.py` / `salon_deck.py`
 / `deck_placement.py` + the `docs/contracts/consumers.md` §4.1 clarification.
 
+Status: **Resolved** (2026-11-29, `55a13d6` + evidence `4aef8b9` on salon-deck branch
+`salon-002-ds112-port`, worktree `salon-002-ds112-port`): base orientation × module rot
+composition fixed and camera-verified (`/dev/video1` frames, before/after deploy).
+
 ## Symptom (owner, camera ground truth /dev/video1)
 
 The daemon streams each screen's RAW unrotated module-local frame; the CONSUMER

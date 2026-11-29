@@ -1,5 +1,7 @@
 # Ticket DS-148 — preview webapp: reduce whitespace around the main view + loading indicator
 
+**Status: implemented** (2026-11-28, 208006e): width-filling deck map, loader overlay, load marks, flash-free module renders, dial frame centered.
+
 Date: 2026-11-29. Type: client UX. Owner: main view wastes whitespace around the deck;
 page "loads for ever" after open with no feedback while it queries state/waits for WS.
 

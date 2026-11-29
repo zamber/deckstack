@@ -1,5 +1,7 @@
 # Ticket DS-139 — live: reseated modules must pop into the webapp within ~2 s
 
+**Status: verified, no fix needed** (2026-11-28, 708b643): live watch of reseat pop-in PASS; evidence `docs/discovery/salon-001/verification-ds139.md`.
+
 Date: 2026-11-28. Type: verification + fix if needed. Owner reports reseating does not
 make modules pop up in the preview (changes do propagate).
 

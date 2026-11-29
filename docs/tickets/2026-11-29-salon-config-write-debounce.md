@@ -1,6 +1,6 @@
 # Ticket DS-164 — salon-deck config-write debounce
 
-Date: 2026-11-29. Type: robustness (incident follow-up). Status: **Open**.
+Date: 2026-11-29. Type: robustness (incident follow-up). Status: **Implemented** (2026-11-29, `899c084` on salon-deck branch `salon-002-ds112-port`): hash-gated + debounced `amblight.json` writes, change-only logging, rate-limited units; live idle-rate verification recorded in the commit.
 
 ## Incident summary (2026-11-29 15:27–15:32, system-wide stall; 2nd occurrence)
 

@@ -1,6 +1,6 @@
 # Ticket DS-161 — DS-153 productionization: ds-render content schema + layer library
 
-Date: 2026-11-29. Type: feature. Status: **Open**.
+Date: 2026-11-29. Type: feature. Status: **Implemented** (2026-11-29, `266d68b` on main): versioned content schema + `render.json` example, WGSL layer library (ripple/gradient/vignette/scanline) with CPU fallback, reconnect + config hot-reload, `ds-render.service.example`, README ops + bench table.
 Origin: DS-153 landed the prototype (`d7bfbd5`: `crates/ds-render` — wgpu shader-layer
 renderer as a peer process with CPU fallback + bench). This ticket productionizes it.
 **ALPHA: no backwards compatibility** for the prototype's ad-hoc config —

@@ -1,6 +1,6 @@
 # Ticket DS-165 — ds-ambilight log/watcher storm-proofing
 
-Date: 2026-11-29. Type: robustness (incident follow-up). Status: **Open**.
+Date: 2026-11-29. Type: robustness (incident follow-up). Status: **Implemented** (2026-11-29, `0e76a8c` on main): ds-antilight change-only logging, log-rate self-limit, watch min-interval, write cap.
 
 ## Incident summary (2026-11-29 15:27–15:32, system-wide stall; 2nd occurrence)
 

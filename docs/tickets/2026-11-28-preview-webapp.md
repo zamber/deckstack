@@ -1,5 +1,7 @@
 # Ticket DS-121 — static preview webapp consuming the /preview API (deck map + plugin action mappings)
 
+**Status: implemented** (merged on main as 501e078, branch `vibe/impl-ds-121-preview-webapp`; fixes cec1351/826670c): static preview webapp + conformance suite.
+
 Date: 2026-11-28. Type: feature ticket (client app + conformance smoke test; implemented
 on branch `vibe/impl-ds-121-preview-webapp`, merged on main as 501e078).
 Scope guard: **separate client app only.** Nothing in `crates/` serves HTML and no

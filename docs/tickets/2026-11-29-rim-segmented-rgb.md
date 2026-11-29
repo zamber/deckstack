@@ -1,5 +1,7 @@
 # Ticket DS-147 — is the base rim backlight segmented (full-circumference RGB)?
 
+**Status: closed with evidence** (2026-11-28, c91a288): base rim backlight is a single RGB zone (hardware-limited), not segmented.
+
 Date: 2026-11-29. Type: research + feature if supported. Owner: "the rim backlight
 isn't segmented? I thought we can do full RGB however we want on the full
 circumference".

@@ -1,5 +1,7 @@
 # Ticket DS-141 — measure and report screen frame-stream FPS (live + vdev)
 
+**Status: implemented** (2026-11-28, d82098a): frame-stream FPS + event→screen latency measured (live + vdev); preview frame-op encode cached, 50 ms poll; evidence `docs/discovery/salon-001/verification-ds141.md`.
+
 Date: 2026-11-28. Type: measurement/report (code change only if a clear win appears).
 
 Owner: "not sure about the fps now". Measure the /preview/ws `frame` op stream:

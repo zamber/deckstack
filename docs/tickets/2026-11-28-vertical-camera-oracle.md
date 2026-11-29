@@ -2,7 +2,7 @@
 
 Date: 2026-11-29. Type: verification (SALON-003 continuation).
 
-Status: open. DS-140 is deployed (salon-deck.service runs salon-002-ds112-port,
+Status: **verified** — closed by DS-137 camera-verified vertical mapping (evidence `docs/discovery/salon-001/ds137-*`) and DS-162 camera-verified rotation composition (salon-deck `4aef8b9`); the reseat re-push item is covered by DS-128/DS-134. Any residual per-kind hardware re-check is tracked as DS-167 (in progress). DS-140 is deployed (salon-deck.service runs salon-002-ds112-port,
 worktree-pinned) and reflects live (state.json placement rev, rotated dial frame
 served by the daemon, camera shows upright dial on the vertical base).
 

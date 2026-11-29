@@ -1,6 +1,6 @@
 # Ticket DS-155 — clippy --all-targets test-code lint cleanup
 
-Date: 2026-11-29. Type: hygiene. Status: **Open**.
+Date: 2026-11-29. Type: hygiene. Status: **Implemented** (2026-11-29, `4ec89b1` on main): `cargo clippy --workspace --all-targets -- -D warnings` clean workspace-wide.
 
 `cargo clippy --workspace --all-targets -- -D warnings` currently fails on
 unused imports / never-used items in `#[cfg(test)]` builds — known spots: ds-daemon

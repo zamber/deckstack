@@ -1,5 +1,7 @@
 # Ticket DS-145 — ambilight FPS regression: deploy release daemon build, measure, document the preview proxy
 
+**Status: implemented** (2026-11-29): release daemon build deployed over the installed binary (backup `ds-daemon.pre-release-20261129-0216`); live daemon runs release since. FPS/latency measurement recorded in the journal. Task 3's preview-proxy docs note did not land in `docs/contracts/preview.md` — still open (docs-only, no code).
+
 Date: 2026-11-29. Type: perf + docs. Owner: ambilight in salon-deck feels lower FPS
 after the DS-134/DS-141 deploys; suspects the python app or the preview streaming.
 

@@ -1,6 +1,6 @@
 # Ticket DS-166 — stormguard health watcher (tools/stormguard.py + unit + runbook)
 
-Date: 2026-11-29. Type: observability/robustness (incident follow-up). Status: **Open**.
+Date: 2026-11-29. Type: observability/robustness (incident follow-up). Status: **Implemented** (2026-11-29, `6868212` + `4287a5b` on main): `tools/stormguard.py` health watcher (event/journal/load rate, `deck/system/storm-detected` alerts, never restarts) + systemd unit live.
 
 ## Incident summary (2026-11-29 15:27–15:32, system-wide stall; 2nd occurrence)
 

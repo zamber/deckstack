@@ -1,5 +1,7 @@
 # Ticket DS-117 — mark later-phase verbs as refused in the CLI contract
 
+**Status: implemented** (merged on main via `vibe/impl-ds-117-cli-refused-verbs`, 6ea5bf1 → 0e18576): later-phase CLI verbs marked recognized-but-refused in `docs/contracts/cli.md`, locked by a docs-marker test.
+
 Date: 2026-11-27. Type: docs+test ticket (spec filed from
 `docs/reviews/2026-11-27-opportunities.md` section 2 item 1 / P1-3).
 Scope guard: one contract table edit plus a conformance assertion that the

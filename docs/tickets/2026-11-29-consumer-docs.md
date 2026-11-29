@@ -1,6 +1,6 @@
 # Ticket DS-152 — consumer documentation (docs/contracts/consumers.md)
 
-Date: 2026-11-29. Type: docs. Status: **Open**.
+Date: 2026-11-29. Type: docs. Status: **Implemented** (2026-11-29, `063506a` on main): `docs/contracts/consumers.md` documents the peer model (placement API, rotation, reconnect, LED/backlight).
 Origin: `docs/reviews/2026-11-29-deckstack-vs-hubdeck-architecture.md` §3/§4 (gap 4):
 the peer model is deckstack's winning property, but it is only adoptable if documented —
 any app must be able to render the deck and follow modules from docs alone.

@@ -46,4 +46,4 @@ single screen, so only the image rotation matters.
 - No daemon changes required (contract unchanged); if a daemon-side change turns
   out to be needed, file a separate ticket and report instead.
 
-## Status: Open
+## Status: **In progress** (2026-11-29, ticket `35c5722`; implementer running in the salon worktree `salon-002-ds112-port`; verification doc `docs/discovery/salon-001/verification-ds167.md`).

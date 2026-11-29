@@ -1,6 +1,6 @@
 # Ticket DS-160 — salon-deck final split deploy
 
-Date: 2026-11-29. Type: deploy. Status: **Open**.
+Date: 2026-11-29. Type: deploy. Status: **Implemented** (2026-11-29): salon-deck side `728500d` on `salon-002-ds112-port` (daemon-only placement, ds-antilight selectors, split systemd units deployed); deckstack side `3293514` (DS-158) + `a8b68cf` (DS-159) + `0e76a8c` (DS-165).
 **ALPHA: no backwards compatibility** — `placement.source=daemon` with **no fallback**;
 the local solver is deleted (DS-158), the ambilight backend switches wholesale to the
 Rust helper. Depends on DS-149 (deployed), DS-150 (split), DS-151/DS-159

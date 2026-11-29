@@ -1,5 +1,7 @@
 # Ticket DS-144 — stream backlight/LED state to preview consumers
 
+**Status: implemented** (2026-11-28, 768a27d): backlight/LED state streamed to preview consumers and rendered in the webapp; evidence `docs/discovery/salon-001/ds144-*`.
+
 Date: 2026-11-29. Type: feature. Owner: "preview does not stream the backlight on any
 control surface — we should have that streamable too".
 

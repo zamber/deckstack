@@ -1,5 +1,7 @@
 # Ticket DS-146 — rotation reporting vs reality + consumer-side per-module screen rotation
 
+**Status: implemented** (2026-11-28, 6dfde16): rollers@4-2 camera-pinned on-base; per-module consumer rotation landed on salon-deck as DS-146 (199982a) and hardened by DS-162/DS-167.
+
 Date: 2026-11-29. Type: investigation + fix across deckstack and salon-deck.
 
 ## Symptoms (owner, camera ground truth available)

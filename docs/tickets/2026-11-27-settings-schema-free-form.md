@@ -1,5 +1,7 @@
 # Ticket DS-119 — mark `/settings` explicitly free-form in schema and contract
 
+**Status: implemented** (merged on main, b1360f2): `/settings` marked free-form in schema description + contract.
+
 Date: 2026-11-27. Type: docs+schema-description ticket (spec filed from
 `docs/reviews/2026-11-27-opportunities.md` section 2 item 3 / P1-3).
 Scope guard: a `description` string on one schema node plus contract wording.

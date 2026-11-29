@@ -1,5 +1,7 @@
 # Ticket DS-116 — close open questions O6/O11 with a local Landlock ABI probe
 
+**Status: implemented** (merged on main, 0b51ad4): Landlock ABI probe landed, open questions O6/O11 closed (measured ABI 11).
+
 Date: 2026-11-27. Type: docs+tooling ticket (spec filed from
 `docs/reviews/2026-11-27-opportunities.md` item P1-1 / section 1, rows O6/O11).
 Scope guard: documentation + one stdlib-only probe script + doc-marker assertions.

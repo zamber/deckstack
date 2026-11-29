@@ -1,5 +1,7 @@
 # Ticket DS-118 — document the ds-vdevctl `panel` alias for the S6 `keys` target
 
+**Status: implemented** (merged on main, 0865bbc): ds-vdevctl `panel` alias for the S6 `keys` target documented.
+
 Date: 2026-11-27. Type: docs ticket (spec filed from
 `docs/reviews/2026-11-27-opportunities.md` section 2 item 2 / P1-3).
 Scope guard: documentation-only alignment decision. **No hardware needed —

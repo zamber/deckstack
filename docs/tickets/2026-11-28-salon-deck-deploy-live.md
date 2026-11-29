@@ -1,5 +1,7 @@
 # Ticket DS-140 — deploy the DS-112 salon-deck port and prove live reaction
 
+**Status: implemented + live verified** (2026-11-28, df25a96): DS-112 salon-deck port deployed, SALON-002 live, SALON-003 DS-128 on-deck check recorded.
+
 Date: 2026-11-28. Type: salon-deck deployment + live verification.
 
 ## Problem

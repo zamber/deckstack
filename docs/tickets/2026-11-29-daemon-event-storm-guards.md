@@ -1,6 +1,6 @@
 # Ticket DS-163 — daemon event-storm guards
 
-Date: 2026-11-29. Type: robustness (incident follow-up). Status: **Open**.
+Date: 2026-11-29. Type: robustness (incident follow-up). Status: **Implemented** (2026-11-29, `b2cac70` on main + live deploy): republish-on-change-only placement/orientation events, router event-rate shed (>200 events/s sustained 5 s, state events never shed), rescan flap damping, `/telemetry/router`; live verification `docs/discovery/salon-001/verification-ds163.md` (60 s idle: 0 deck events, rev delta 0, 0 journal lines/min).
 
 ## Incident summary (2026-11-29 15:27–15:32, system-wide stall; 2nd occurrence)
 

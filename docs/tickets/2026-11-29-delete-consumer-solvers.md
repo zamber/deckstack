@@ -1,6 +1,6 @@
 # Ticket DS-158 — delete consumer-side placement solvers (daemon-only, ALPHA break)
 
-Date: 2026-11-29. Type: breaking cleanup. Status: **Open**.
+Date: 2026-11-29. Type: breaking cleanup. Status: **Implemented** (2026-11-29, `3293514` on main; conformance `d0f96bc`): consumer-side solvers deleted, webapp requires daemon placement (ALPHA break); salon-deck side deleted in DS-160 (`728500d`, salon-deck `salon-002-ds112-port`).
 **ALPHA: no backwards compatibility.** DS-149 is deployed and live-verified
 (`c175c3f`, hid: placement API), so every consumer-side solver is now dead weight and
 a divergence risk (DS-124/129). Delete the fallbacks entirely — do NOT keep

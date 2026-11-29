@@ -1,6 +1,6 @@
 # Ticket DS-159 — placement-aware logical light targeting in ds-ambilight
 
-Date: 2026-11-29. Type: feature. Status: **Open**.
+Date: 2026-11-29. Type: feature. Status: **Implemented** (2026-11-29, `a8b68cf` on main): `amblight.json` uses placement-aware selectors (`kind`/`slot`/`order`/`palette`/`source_region`), resolved against live `/devices` placement on every placement change; reattach remaps live.
 **ALPHA: no backwards compatibility** with the concrete-LED-path config format —
 `amblight.json` switches to selectors wholesale (old configs are rejected with a clear
 error, not migrated).

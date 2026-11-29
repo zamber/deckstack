@@ -1,6 +1,6 @@
 # Ticket DS-149 — placement as a daemon-owned abstraction
 
-Date: 2026-11-29. Type: feature (core). Status: **Open**.
+Date: 2026-11-29. Type: feature (core). Status: **Implemented** (2026-11-29, `ae507fd` on main): solver + matrix in `ds-device` (`src/placement.rs`, embedded `assets/placement-matrix.json` kept in sync by `tools/gen_placement_matrix.py --sync-crate/--check`), `/devices` placement fields + `deck/device/<serial>/placement` topic; integration tests in `crates/ds-daemon/tests/placement.rs`; live-deploy verification `docs/discovery/salon-001/verification-ds149-deploy.md`. DS-163 (`b2cac70`) later made the topic change-detected.
 Origin: `docs/reviews/2026-11-29-deckstack-vs-hubdeck-architecture.md` §4 (gap 1: the
 placement solver exists in three per-consumer copies — `tools/placement_solver.py`, the
 JS port in `clients/preview-web/app.js`, `deck_placement.py` in salon-deck — and they
