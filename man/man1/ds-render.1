@@ -1,0 +1,57 @@
+.TH DS-RENDER 1 "2026-11-29" "deckstack 0.1.0" "deckstack manual"
+.SH NAME
+ds\-render \- the deckstack renderer peer process
+.SH SYNOPSIS
+.B ds\-render
+[\fB\-\-socket\fR \fIPATH\fR] [\fB\-\-stream\-sock\fR \fIPATH\fR] [\fB\-\-token\fR \fIPATH\fR]
+[\fB\-\-config\fR \fIPATH\fR] [\fB\-\-once\fR] [\fB\-\-duration\fR \fISECS\fR] [\fB\-\-bench\fR [ITERS]] [\fB\-\-dump\-config\fR]
+.SH DESCRIPTION
+.B ds\-render
+is a peer process that turns content state into display frames. It reads state
+from the daemon control socket, renders layers on a GPU canvas (wgpu) or a
+CPU canvas, and pushes DSF1 frames to the frame stream socket. It is the
+renderer half of the preview pipeline; the webapp in clients/preview-web is
+the other consumer.
+.SH OPTIONS
+.TP
+.B \-\-socket PATH
+Daemon control socket. Default: the ds\-ipc default path.
+.TP
+.B \-\-stream\-sock PATH
+Daemon stream socket. Default: stream.sock next to the control socket.
+.TP
+.B \-\-token PATH
+Token file. Default: the file named token next to the control socket.
+.TP
+.B \-\-config PATH
+render.json config. Default: render.json next to the control socket.
+.TP
+.B \-\-once
+Render and push one frame, then exit.
+.TP
+.B \-\-duration SECS
+Run for SECS seconds, then exit.
+.TP
+.B "\-\-bench " [ITERS]
+Print the perf table (init, compile, and per frame milliseconds) and exit.
+.TP
+.B \-\-dump\-config
+Print the effective config as JSON and exit.
+.TP
+.B \-h\fR, \fB\-\-help
+Print the option list and exit.
+.TP
+.B \-\-version
+Print the version.
+.SH ENVIRONMENT
+.TP
+.B DS_RENDER_NO_GPU=1
+Force the CPU canvas instead of the GPU canvas.
+.SH FILES
+.TP
+.I <data\-dir>/render.json
+Effective config when no \fB\-\-config\fR is given.
+.SH SEE ALSO
+.BR ds (1),
+.BR ds\-daemon (1),
+and the streaming contract docs/contracts/streaming.md.

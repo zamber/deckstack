@@ -1,0 +1,107 @@
+# Builds the deckstack AppImage and publishes it to the "continuous" GitHub
+# release, the AppImage community's convention for a stable always-latest
+# download URL:
+#
+#   https://github.com/zamber/deckstack/releases/download/continuous/deckstack-x86_64.AppImage
+#
+# The URL never changes between builds; the asset under it does. The embedded
+# update information names the .zsync asset, not the AppImage, because
+# appimageupdatetool fetches the named file and only a .zsync parses. With the
+# .zsync uploaded alongside, in place delta updates work:
+#
+#   appimageupdatetool deckstack-x86_64.AppImage
+#
+# Triggered on every push to main, not on tags. Tag releases are owned by
+# release.yml (DS-083), which attaches the tar.gz, its own AppImage, and
+# SHA256SUMS to the tagged release. Running this workflow on tags too would
+# only duplicate that publish; the continuous channel exists so the URL stays
+# fresh between tagged releases.
+name: AppImage
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+
+jobs:
+  appimage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        # git describe needs the tags for the version string.
+        with:
+          fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+
+      # hidapi links against libusb on Linux. The runner does not ship the
+      # headers. zsync and man-db serve the update metadata and the man lint.
+      - name: install build deps
+        run: sudo apt-get update && sudo apt-get install -y libusb-1.0-0-dev libudev-dev pkg-config zsync man-db
+
+      - name: Build release binaries
+        run: |
+          AMBILIGHT=$(ls crates | grep -i '^ds-.*light$')
+          cargo build --release --bin ds --bin ds-daemon --bin ds-vdevctl --bin ds-render --bin "$AMBILIGHT"
+
+      - name: Install appimagetool
+        run: |
+          # appimagetool is itself an AppImage; --appimage-extract-and-run
+          # runs it without FUSE, which GitHub-hosted runners lack.
+          curl -sL -o "$RUNNER_TEMP/appimagetool" \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x "$RUNNER_TEMP/appimagetool"
+
+      - name: Assemble AppDir
+        run: packaging/appimage/assemble.sh AppDir
+
+      - name: Man page lint
+        run: |
+          for m in AppDir/usr/share/man/man1/*.1; do
+            man --warnings -l "$m" > /dev/null
+          done
+
+      - name: Build AppImage
+        run: |
+          # --file-url makes appimagetool emit the .zsync file alongside the
+          # AppImage (it runs zsyncmake internally), with the URL the update
+          # client fetches deltas from baked in.
+          "$RUNNER_TEMP/appimagetool" --appimage-extract-and-run \
+            --no-appstream \
+            --updateinformation "gh-releases-zsync|zamber|deckstack|continuous|deckstack-x86_64.AppImage.zsync" \
+            --file-url "https://github.com/zamber/deckstack/releases/download/continuous/deckstack-x86_64.AppImage" \
+            AppDir deckstack-x86_64.AppImage
+
+      - name: Smoke test the AppImage
+        run: |
+          # No FUSE on the runner: --appimage-extract-and-run passes the rest
+          # of the arguments to AppRun, so this exercises the real entry point.
+          ./deckstack-x86_64.AppImage --appimage-extract-and-run ds --help
+          ./deckstack-x86_64.AppImage --appimage-extract-and-run ds-daemon --help
+          ./deckstack-x86_64.AppImage --appimage-extract-and-run
+          # And the extracted tree as a portable /usr prefix:
+          ./deckstack-x86_64.AppImage --appimage-extract
+          ./squashfs-root/usr/bin/ds --help
+          ./squashfs-root/usr/bin/ds-daemon --help
+          ./squashfs-root/AppRun ds --version
+
+      - name: Ensure continuous release exists
+        run: |
+          gh release view continuous >/dev/null 2>&1 || \
+            gh release create continuous \
+              --title "Continuous AppImage builds" \
+              --notes "The latest AppImage, always at the same URL. Update in place with appimageupdatetool: https://github.com/AppImage/AppImageUpdate/releases"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Publish to continuous release
+        run: |
+          gh release upload continuous --clobber \
+            deckstack-x86_64.AppImage deckstack-x86_64.AppImage.zsync
+        env:
+          GH_TOKEN: ${{ github.token }}

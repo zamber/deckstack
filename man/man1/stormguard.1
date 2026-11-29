@@ -1,0 +1,95 @@
+.TH STORMGUARD 1 "2026-11-29" "deckstack 0.1.0" "deckstack manual"
+.SH NAME
+stormguard \- health watcher for a running ds\-daemon
+.SH SYNOPSIS
+.B stormguard
+[\fB\-\-once\fR] [\fB\-\-selftest\fR] [\fB\-\-window\fR \fISECS\fR] [\fB\-\-runtime\-dir\fR \fIDIR\fR]
+[\fB\-\-socket\fR \fIPATH\fR] [\fB\-\-token\-file\fR \fIPATH\fR] [\fB\-\-state\-file\fR \fIPATH\fR]
+[\fB\-\-units\fR \fIUNITS\fR] [\fB\-\-alert\-topic\fR \fITOPIC\fR]
+.SH DESCRIPTION
+.B stormguard
+samples a running
+.B ds\-daemon
+every 10 seconds and reports event storms, log storms, and load spikes. It
+reports only. It never restarts, stops, or reloads any unit; a watcher that
+reacts by restarting multiplies storms. A human decides what to do with an
+alert.
+.PP
+Each window it samples three metrics:
+.TP
+.B daemon event rate
+Control socket subscription to /deck/*, /controls, and /devices, counting
+event plus dropped lines, with get /telemetry/router for the counters. Storm
+threshold: above 100 events/s for 2 consecutive windows.
+.TP
+.B journal rate
+journalctl lines per minute for the user units deckstack.service, the
+ambilight service, and salon-deck.service. Storm threshold: above 600 lines/min
+per unit for 2 consecutive windows.
+.TP
+.B load
+os.getloadavg() load1 per CPU. Storm threshold: above 2.0 for 2 consecutive
+windows.
+.PP
+On a storm it emits one bus event (deck/system/storm-detected, falling back to
+app/stormguard/storm-detected), writes $XDG_RUNTIME_DIR/deckstack/stormguard.json
+(change detected, at most one write per 300 s), and logs one ALERT line. A
+missing daemon socket prints daemon.up=false and never crashes.
+.SH OPTIONS
+.TP
+.B \-\-once
+Run one sampling window, print the metrics JSON, and exit. Read only, no side
+effects.
+.TP
+.B \-\-selftest
+Run the offline self test with fake sources; exit 0 on pass, 1 on fail.
+.TP
+.B \-\-window SECS
+Sampling window in seconds. Default 10.
+.TP
+.B \-\-runtime\-dir DIR
+Runtime dir holding the deckstack/ data dir.
+.TP
+.B \-\-socket PATH
+Override the daemon control socket path.
+.TP
+.B \-\-token\-file PATH
+Override the token file path.
+.TP
+.B \-\-state\-file PATH
+Override the stormguard.json path.
+.TP
+.B \-\-units UNITS
+Comma separated user units for the journal sample.
+.TP
+.B \-\-alert\-topic TOPIC
+Preferred alert topic. Default deck/system/storm-detected with fallback
+app/stormguard/storm-detected.
+.SH FILES
+.TP
+.I $XDG_RUNTIME_DIR/deckstack/stormguard.json
+Last metrics document, written only when the content changed.
+.SH EXAMPLES
+.PP
+One read only check:
+.PP
+.RS
+.nf
+ stormguard \-\-once
+.fi
+.RE
+.PP
+Run as a systemd user service:
+.PP
+.RS
+.nf
+ install \-Dm755 tools/stormguard.py /usr/local/bin/stormguard
+ install \-Dm644 packaging/systemd/ds-stormguard.service.example ~/.config/systemd/user/ds-stormguard.service
+ systemctl \-\-user daemon-reload && systemctl \-\-user enable \-\-now ds-stormguard.service
+.fi
+.RE
+.SH SEE ALSO
+.BR ds (1),
+.BR ds\-daemon (1),
+the operator guide docs/runbook.md (storm checklist), and
+docs/components/stormguard.md.

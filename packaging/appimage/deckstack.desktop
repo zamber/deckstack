@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=deckstack
+Comment=CLI and daemon for the MasterHub controller deck
+Exec=deckstack
+Icon=deckstack
+Terminal=true
+NoDisplay=true
+Categories=Utility;

@@ -1,0 +1,47 @@
+#!/bin/sh
+# deckstack AppImage entry point. The AppImage runtime executes this script
+# with $APPDIR pointing at the mounted image. When the image is extracted
+# instead, $0 is this script inside the extracted tree, so readlink -f "$0"
+# resolves both cases to the directory holding usr/.
+SELF=$(readlink -f "$0")
+HERE=${SELF%/*}
+BINDIR="$HERE/usr/bin"
+
+usage() {
+  cat <<EOF
+deckstack AppImage: CLI and daemon for the MasterHub controller deck.
+
+Usage: $0 <tool> [args]
+       $0 --help
+
+Bundled tools:
+  ds           the deckstack CLI (state, bindings, daemon control)
+  ds-daemon    the daemon process (long-running, owns the hardware)
+  ds-vdevctl   inspect and control a running ds-vdev (test and CI tool)
+  ds-ambilight screen ambilight helper (LED state via the daemon socket)
+  ds-render    renderer peer process (content state to frames)
+  stormguard   health watcher, reports only
+
+The extracted image is a portable /usr prefix. After:
+  ./deckstack-x86_64.AppImage --appimage-extract
+the binaries are at squashfs-root/usr/bin/ and the man pages at
+squashfs-root/usr/share/man/man1/.
+EOF
+}
+
+if [ $# -eq 0 ] || [ "$1" = "--help" ] || [ "$1" = "-h" ]; then
+  usage
+  exit 0
+fi
+
+tool=$1
+shift
+case "$tool" in
+  ds|ds-daemon|ds-vdevctl|ds-ambilight|ds-render|stormguard)
+    exec "$BINDIR/$tool" "$@"
+    ;;
+  *)
+    echo "$0: unknown tool '$tool'; run '$0 --help' for the list of tools" >&2
+    exit 1
+    ;;
+esac

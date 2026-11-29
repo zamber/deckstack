@@ -1,0 +1,78 @@
+.TH DS-VDEVCTL 1 "2026-11-29" "deckstack 0.1.0" "deckstack manual"
+.SH NAME
+ds\-vdevctl \- inspect and control a running ds\-vdev virtual MasterHub
+.SH SYNOPSIS
+.B ds\-vdevctl
+\fB\-\-socket\fR \fIPATH\fR \fICOMMAND\fR [\fIARGS\fR]
+.SH DESCRIPTION
+.B ds\-vdevctl
+is the test and CI tool for a running
+.B ds\-vdev
+process, the HID report level fake of the MasterHub used by CI and the e2e
+suites. It connects to the vdev control socket and never touches real
+hardware. Use it to verify that frames and reports reached the virtual device,
+and to reseat modules while testing.
+.SH OPTIONS
+.TP
+.B \-\-socket PATH
+Control socket of the running ds\-vdev. Required.
+.TP
+.B \-h\fR, \fB\-\-help
+Show the command list.
+.TP
+.B \-\-version
+Print the version.
+.SH COMMANDS
+.TP
+.B "frames " [target]
+Print sha256 plus bytes of each reassembled frame. Target is panel, key:N, or
+dial.
+.TP
+.B "reports"
+Print module reports of the deck layout, including slot and connector
+position.
+.TP
+.B "writes " [n] [full]
+Print the last n accepted or refused reports (default 50). \fBfull\fR adds the
+payload of short reports.
+.TP
+.B clock
+Print the hub clock (at_ms) and the wall clock (epoch_ms).
+.TP
+.B "inject FILE.ndjson"
+Replay scripted input events to connected hosts.
+.TP
+.B "throttle kbps|off " [drop]
+Set the device write cap, or the hot unplug knob with \fBdrop:\fR n|off.
+.TP
+.B slots
+Print the USB slot and connector position of every module.
+.TP
+.B "move MODULE SLOT"
+Reseat a module in another connector. SLOT is a port path such as 1\-1\-3.
+.TP
+.B "orientation horiz|vert"
+Rotate the base: flat (horizontal) or upright (vertical).
+.TP
+.B replug
+Hot unplug every host connection; the hosts reconnect.
+.TP
+.B ping
+Check that the control socket is alive.
+.SH EXAMPLES
+.PP
+.RS
+.nf
+ ds\-vdev \-\-socket /tmp/vdev.sock &
+ ds\-daemon run \-\-device virtual:/tmp/vdev.sock &
+ ds set /controls/keys/0/image \-\-json '{"kind":"color","value":"#3cc86e"}'
+ ds\-vdevctl \-\-socket /tmp/vdev.sock frames key:0
+ ds\-vdevctl \-\-socket /tmp/vdev.sock slots
+ ds\-vdevctl \-\-socket /tmp/vdev.sock move keys 2\-2
+ ds\-vdevctl \-\-socket /tmp/vdev.sock replug
+.fi
+.RE
+.SH SEE ALSO
+.BR ds (1),
+.BR ds\-daemon (1),
+and the operator guide docs/runbook.md.

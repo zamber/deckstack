@@ -1,0 +1,110 @@
+.TH DS-DAEMON 1 "2026-11-29" "deckstack 0.1.0" "deckstack manual"
+.SH NAME
+ds\-daemon \- the deckstack daemon process
+.SH SYNOPSIS
+.B ds\-daemon
+[\fBrun\fR] [\fB\-\-device\fR \fIURI\fR|\fBnone\fR] [\fB\-\-data\-dir\fR \fIDIR\fR] [\fB\-\-preview\fR]
+.br
+.B ds\-daemon
+\fB\-\-guard\fR
+.br
+.B ds\-daemon
+{\fB\-\-help\fR | \fB\-\-version\fR}
+.SH DESCRIPTION
+.B ds\-daemon
+is the single long lived process that owns all runtime state and all hardware
+input and output for a MasterHub controller deck. External programs reach it
+through the
+.B ds
+CLI over the control socket; they never open the device.
+.PP
+The daemon loads the durable state document at start, serves NDJSON requests on
+the control socket, and writes the state back atomically on every mutation.
+On a clean stop it removes the socket and pid files and exits 0. On a hard
+crash it leaves the pid file behind as crash evidence and exits 8.
+.SH OPTIONS
+.TP
+.B run
+Run the daemon. This is the default when no other mode is given.
+.TP
+.B \-\-device URI
+Device URI. \fBvirtual:\fR\fIPATH\fR attaches a ds\-vdev virtual device over a
+unix socket (CI and examples). \fBhid:\fR opens every attached MasterHub
+module; \fBhid:\fR\fIOS\-PATH\fR or \fBhid:\fR1\-2 opens exactly one.
+\fBnone\fR starts without a device.
+.TP
+.B \-\-data\-dir DIR
+Data dir. Default: $XDG_RUNTIME_DIR/deckstack/, else ~/.local/state/deckstack/.
+The daemon creates the dir with mode 0700.
+.TP
+.B \-\-preview
+Start the opt in read only 127.0.0.1 /preview debug surface (HTTP plus
+WebSocket, bearer token). Default off; the same switch exists at
+/policy/preview. The port lands in <data\-dir>/http.port and the token in
+<data\-dir>/token.
+.TP
+.B \-\-guard
+Guard and handback supervisor. Stub in this tree; lands with its ticket.
+.TP
+.B \-\-help
+Print the help text and exit.
+.TP
+.B \-\-version
+Print the version and exit.
+.SH FILES
+.TP
+.I <data\-dir>/daemon.sock
+NDJSON control socket, mode 0600. The only socket the daemon binds.
+.TP
+.I <data\-dir>/token
+Install token, admin scope, mode 0600, generated randomly at first start and
+stable across restarts. Never print or log it.
+.TP
+.I <data\-dir>/tokens.json
+Scoped tokens. Empty until the
+.B "ds token"
+verbs land.
+.TP
+.I <data\-dir>/daemon.pid
+Pid of the running daemon. Removed on clean exit, left behind on a crash.
+.TP
+.I <data\-dir>/state.json
+Durable state document. Corrupt copies are quarantined to
+state.json.corrupt\-<ts> and the daemon starts empty.
+.TP
+.I <data\-dir>/daemon.log
+stderr log when started detached through
+.BR "ds daemon start" .
+.SH ENVIRONMENT
+.TP
+.B XDG_RUNTIME_DIR
+Base of the default data dir.
+.TP
+.B DECKSTACK_DEVICE
+Device URI read by the systemd user unit (packaging/systemd/deckstack.service);
+override it in ~/.config/deckstack/env.
+.SH EXAMPLES
+.PP
+Run against a virtual device:
+.PP
+.RS
+.nf
+ ds\-vdev \-\-socket /tmp/vdev.sock &
+ ds\-daemon run \-\-device virtual:/tmp/vdev.sock \-\-data\-dir /tmp/deck
+.fi
+.RE
+.PP
+Run under the systemd user unit (foreground, default data dir):
+.PP
+.RS
+.nf
+ systemctl \-\-user enable \-\-now deckstack.service
+ journalctl \-\-user \-u deckstack.service \-n 50
+.fi
+.RE
+.SH SEE ALSO
+.BR ds (1),
+.BR ds\-vdevctl (1),
+.BR stormguard (1),
+the operator guide docs/runbook.md, and the daemon component doc
+docs/components/daemon.md.

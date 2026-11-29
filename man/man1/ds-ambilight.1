@@ -1,0 +1,47 @@
+.TH ds-ambilight 1 "2026-11-29" "deckstack 0.1.0" "deckstack manual"
+.SH NAME
+ds-ambilight \- screen ambilight helper for the deck LEDs
+.SH SYNOPSIS
+.B ds-ambilight
+[\fB\-\-socket\fR \fIPATH\fR] [\fB\-\-preview\-port\fR \fIN\fR] [\fB\-\-token\-file\fR \fIPATH\fR]
+[\fB\-\-config\fR \fIPATH\fR] [\fB\-\-once\fR] [\fB\-\-duration\fR \fISECS\fR] [\fB\-\-dump\-config\fR]
+.SH DESCRIPTION
+.B ds-ambilight
+captures screen frames or a camera and drives the deck's LED and backlight
+state through the daemon control socket. It never opens HID devices itself;
+all writes go through
+.BR ds\-daemon .
+.PP
+Defaults: socket $XDG_RUNTIME_DIR/deckstack/daemon.sock, port read from
+<data\-dir>/http.port, token from <data\-dir>/token, config from
+<data\-dir>/ambilight.json.
+.SH OPTIONS
+.TP
+.B \-\-socket PATH
+Daemon control socket.
+.TP
+.B \-\-preview\-port N
+Port of the /preview surface to sample frames from.
+.TP
+.B \-\-token\-file PATH
+Token file for the /preview surface.
+.TP
+.B \-\-config PATH
+Config file path. Default: ambilight.json next to the socket's data dir.
+.TP
+.B \-\-once
+Sample one frame, apply it, and exit.
+.TP
+.B \-\-duration SECS
+Run for SECS seconds, then exit.
+.TP
+.B \-\-dump\-config
+Print the effective config as JSON and exit.
+.SH FILES
+.TP
+.I <data\-dir>/ambilight.json
+Effective config when no \fB\-\-config\fR is given.
+.SH SEE ALSO
+.BR ds (1),
+.BR ds\-daemon (1),
+and the operator guide docs/runbook.md.
