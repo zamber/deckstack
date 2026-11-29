@@ -1276,6 +1276,7 @@ pub fn spawn_registrar(
     let shared2 = Arc::clone(&shared);
     let shared3 = Arc::clone(&shared);
     let state2 = state.clone();
+    let bus2 = bus.clone();
     let sink = router::FnSink(Arc::new(move |msg: &Value| {
         let Some(topic) = msg.get("topic").and_then(Value::as_str) else {
             return;
@@ -1288,6 +1289,11 @@ pub fn spawn_registrar(
             return;
         };
         if segs.next().is_some() || serial.is_empty() {
+            return;
+        }
+        // DS-149: `deck/device/<serial>/placement` events are published by this sink
+        // itself after solving — never re-solve from them (that would loop).
+        if event == "placement" {
             return;
         }
         let payload = msg.get("payload").cloned().unwrap_or(Value::Null);
@@ -1325,6 +1331,23 @@ pub fn spawn_registrar(
             }
             _ => {}
         }
+        // DS-149: on any placement-relevant lifecycle event, re-solve the whole deck
+        // (ds-device owns the solver + matrix) and attach `placement`/`placement_reason`
+        // to every entry; collect the per-device placement events to publish once the
+        // locks are dropped.
+        let mut placement_events: Vec<(String, Value)> = Vec::new();
+        let mut placement_dirty: Vec<String> = Vec::new();
+        if matches!(
+            event,
+            "connected" | "moved" | "orientation" | "disconnected"
+        ) {
+            apply_placement(
+                &mut map,
+                serial,
+                &mut placement_events,
+                &mut placement_dirty,
+            );
+        }
         // mark dirty (an orientation event re-keys the whole deck)
         let mut dirty = shared2.dirty.lock().unwrap();
         if deck_wide {
@@ -1334,8 +1357,14 @@ pub fn spawn_registrar(
         } else {
             dirty.insert(serial.to_string());
         }
+        for s in placement_dirty {
+            dirty.insert(s);
+        }
         drop(dirty);
         drop(map);
+        for (s, p) in placement_events {
+            bus2.publish(router::device_event(&s, "placement", p));
+        }
         shared2.cv.notify_one();
     }));
     bus.subscribe(
@@ -1402,6 +1431,111 @@ pub fn spawn_registrar(
         })
         .expect("spawn ds-device-registry thread");
     (thread, shared)
+}
+
+/// DS-149: solve the whole deck with the ds-device solver and attach
+/// `placement`/`placement_reason` to every `/devices` entry in `map`. The base MCU and
+/// disconnected entries get `placement: null` plus a known reason. `events` collects the
+/// `deck/device/<serial>/placement` payloads to publish for every entry whose placement
+/// changed, plus the `trigger` serial (connected/moved/orientation/disconnected always
+/// republish their own placement); `dirty` collects the serials whose entry changed.
+fn apply_placement(
+    map: &mut HashMap<String, Value>,
+    trigger: &str,
+    events: &mut Vec<(String, Value)>,
+    dirty: &mut Vec<String>,
+) {
+    // deck-wide base orientation, carried on every entry (default horizontal)
+    let orientation = map
+        .values()
+        .find_map(|e| e.get("orientation").and_then(Value::as_str))
+        .map(|s| {
+            if s == "vertical" {
+                Orientation::Vertical
+            } else {
+                Orientation::Horizontal
+            }
+        })
+        .unwrap_or(Orientation::Horizontal);
+    // connected non-base modules as solver input (owned strings, so `map` stays mutable)
+    let mut specs: Vec<(String, String, String)> = Vec::new();
+    for (serial, e) in map.iter() {
+        let kind = e.get("kind").and_then(Value::as_str).unwrap_or("");
+        if kind == "m0-base" || e.get("connection").and_then(Value::as_str) != Some("connected") {
+            continue;
+        }
+        let Some(slot) = e.get("slot").and_then(Value::as_str) else {
+            continue;
+        };
+        specs.push((serial.clone(), kind.to_string(), slot.to_string()));
+    }
+    let views: Vec<ds_device::placement::DeviceView> = specs
+        .iter()
+        .map(|(serial, kind, slot)| ds_device::placement::DeviceView {
+            serial,
+            kind,
+            slot,
+            connected: true,
+        })
+        .collect();
+    let mut solved: HashMap<String, (Option<ds_device::Placement>, Option<String>)> =
+        HashMap::new();
+    for s in ds_device::solve_deck(&views, orientation) {
+        solved.insert(s.serial.to_string(), (s.placement, s.reason));
+    }
+    drop(views);
+    let mut emitted: HashSet<String> = HashSet::new();
+    for (serial, e) in map.iter_mut() {
+        let kind = e
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let connected = e.get("connection").and_then(Value::as_str) == Some("connected");
+        let (placement, reason): (Value, Option<String>) = if kind == "m0-base" {
+            (Value::Null, Some("base".to_string()))
+        } else if !connected {
+            (Value::Null, Some("disconnected".to_string()))
+        } else if let Some((p, r)) = solved.get(serial) {
+            match p {
+                Some(p) => (serde_json::to_value(p).expect("placement serializes"), None),
+                None => (
+                    Value::Null,
+                    r.clone().or_else(|| Some("unplaceable".to_string())),
+                ),
+            }
+        } else {
+            (Value::Null, Some("no slot reported".to_string()))
+        };
+        let placement_changed = e.get("placement") != Some(&placement);
+        let reason_changed = e
+            .get("placement_reason")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            != reason;
+        if placement_changed || reason_changed {
+            e["placement"] = placement.clone();
+            if let Some(r) = &reason {
+                e["placement_reason"] = Value::String(r.clone());
+            } else if let Some(obj) = e.as_object_mut() {
+                obj.remove("placement_reason");
+            }
+            dirty.push(serial.clone());
+        }
+        if (placement_changed || reason_changed || serial == trigger)
+            && emitted.insert(serial.clone())
+        {
+            let mut p = serde_json::json!({
+                "kind": kind,
+                "slot": e.get("slot").cloned().unwrap_or(Value::Null),
+                "placement": placement,
+            });
+            if let Some(r) = &reason {
+                p["reason"] = Value::String(r.clone());
+            }
+            events.push((serial.clone(), p));
+        }
+    }
 }
 
 /// Shared state of the /devices registry, so the daemon can wait (bounded) for the initial

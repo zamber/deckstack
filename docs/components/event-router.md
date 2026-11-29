@@ -5,7 +5,8 @@ Turns input events and external emits into binding steps. Contract:
 
 - **Language:** Rust, inside ds-daemon.
 - **Topics:** `deck/control/<control>/<gesture>` (gestures: `down|up|long|double|rotate|slide|value`),
-  `deck/device/<serial>/<event>` (`connected|disconnected|orientation|faders`),
+  `deck/device/<serial>/<event>` (`connected|disconnected|orientation|faders|moved|placement`
+  — `placement` is DS-149, the daemon-solved grid placement),
   `deck/system/<event>` (`start|stop|rev|binding-error|exec|crash-recovered`),
   `daemon/<event>` (`start|stop|reload` — the daemon lifecycle namespace),
   `app/<sender>/<topic>` (any external program via `ds emit app/focus …`),

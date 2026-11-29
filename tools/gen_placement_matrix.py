@@ -62,6 +62,10 @@ MATRIX_PATHS = [
     os.path.join(SALON, "placement-matrix.json"),
     os.path.join(REPO, "clients", "preview-web", "placement-matrix.json"),
 ]
+# DS-149: the ds-device crate embeds its own generated copy
+# (crates/ds-device/src/placement.rs includes it); --sync-crate writes it and
+# --check fails if any copy drifts from the generated matrix.
+CRATE_MATRIX_PATH = os.path.join(REPO, "crates", "ds-device", "assets", "placement-matrix.json")
 
 BASE_MCU_SLOT = "1-4-4"  # crates/ds-device/src/slot.rs BASE_MCU_SLOT
 
@@ -394,7 +398,9 @@ def stats(matrix):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--check", action="store_true", help="validate only, do not write")
+    ap.add_argument("--check", action="store_true", help="validate only, do not write; also fails if any existing matrix copy drifts")
+    ap.add_argument("--sync-crate", action="store_true",
+                    help="also write the ds-device crate asset (crates/ds-device/assets/placement-matrix.json)")
     args = ap.parse_args(argv)
 
     existing = load_existing(MATRIX_PATHS[0])
@@ -436,8 +442,22 @@ def main(argv=None):
           "every swept cell accounted for; all (kind, slot) pairs covered; derived entries match "
           "the arithmetic cells; DS-143: all entries satisfy the corner-indicator invariant")
     if args.check:
+        want = json.dumps(matrix, indent=2, sort_keys=True) + "\n"
+        for path in MATRIX_PATHS[1:] + [CRATE_MATRIX_PATH]:
+            if not os.path.exists(path):
+                print("DRIFT: %s is missing (run with --sync-crate)" % path)
+                return 1
+            with open(path, encoding="utf-8") as f:
+                if f.read() != want:
+                    print("DRIFT: %s differs from the generated matrix (re-run the generator)" % path)
+                    return 1
+        print("sync check PASS: salon, webapp and crate copies match the generated matrix")
         return 0
-    for path in MATRIX_PATHS:
+    paths = list(MATRIX_PATHS)
+    if args.sync_crate:
+        paths.append(CRATE_MATRIX_PATH)
+    for path in paths:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as f:
             json.dump(matrix, f, indent=2, sort_keys=True)
             f.write("\n")

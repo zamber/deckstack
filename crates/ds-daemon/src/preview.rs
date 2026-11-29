@@ -23,7 +23,7 @@
 //!   connect, then live bus events for the client's subscriptions. The `preview.hello`
 //!   `note` advertises the recommended subscriptions (DS-133): the `/devices` state path
 //!   (deck placement) and the `/deck/device/*` topic pattern
-//!   (`deck/device/<serial>/{connected,disconnected,orientation,moved}` — see
+//!   (`deck/device/<serial>/{connected,disconnected,orientation,moved,placement}` — see
 //!   `docs/contracts/placement.md`). DS-144: LED/backlight changes stream both as
 //!   `/controls` state events and as `deck/control/<control>/{led,backlight}` topic
 //!   events under `/deck/control/*`.
@@ -563,8 +563,8 @@ impl PreviewServer {
                 "server": crate::server_name(), "read_only": true,
                 "note": "read-only debug surface: ops ping/get/subscribe/unsubscribe/frame; \
                          subscribe /devices (deck placement state) and /deck/device/* \
-                         (deck/device/<serial>/{connected,disconnected,orientation,moved} \
-                         lifecycle events), /controls for state events (LED/backlight \
+                         (deck/device/<serial>/{connected,disconnected,orientation,moved,placement} \
+                         lifecycle + placement events), /controls for state events (LED/backlight \
                          changes included) and /deck/control/* for the same controls as \
                          topics — deck/control/<control>/<gesture> input plus the DS-144 \
                          aspects deck/control/<control>/{led,backlight}; or any other state \
@@ -1501,8 +1501,8 @@ mod tests {
     }
 
     /// DS-133: the hello advertises the `/devices` subscribe path and the
-    /// `deck/device/<serial>/{connected,disconnected,orientation,moved}` topics, and both
-    /// subscriptions actually deliver their events on `/preview/ws`
+    /// `deck/device/<serial>/{connected,disconnected,orientation,moved,placement}` topics,
+    /// and both subscriptions actually deliver their events on `/preview/ws`
     /// (`docs/contracts/placement.md` §7).
     #[test]
     fn hello_advertises_devices_path_and_device_lifecycle_topics() {
@@ -1517,7 +1517,9 @@ mod tests {
         assert!(note.contains("/devices"), "{note}");
         assert!(note.contains("/deck/device/*"), "{note}");
         assert!(
-            note.contains("deck/device/<serial>/{connected,disconnected,orientation,moved}"),
+            note.contains(
+                "deck/device/<serial>/{connected,disconnected,orientation,moved,placement}"
+            ),
             "{note}"
         );
         assert_eq!(ws.recv()["op"], json!("preview.snapshot"));

@@ -48,6 +48,7 @@ pub mod handshake;
 pub mod hid;
 pub mod hotplug;
 pub mod module;
+pub mod placement;
 pub mod rate;
 pub mod report;
 pub mod slot;
@@ -62,6 +63,8 @@ pub use handshake::{
     Phase,
 };
 pub use slot::{orientation_name, DeviceKey, Slot, BASE_MCU_SLOT, SLOT_FEATURE_ID};
+// DS-149: placement solved in the daemon — the embedded matrix + the deck solver.
+pub use placement::{solve_deck, DeviceView, Placement, Solved, MATRIX_JSON};
 pub use transport::{DeviceEvent, Transport};
 pub use uri::DeviceUri;
 pub use vtransport::VirtualTransport;

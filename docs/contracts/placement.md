@@ -27,11 +27,14 @@ across reseats/rotations **from docs alone**. Everything here is read-only obser
 | `orientation` | enum? | `horizontal` (flat) \| `vertical` (upright) — deck-wide, mirrors the `deck/device/<serial>/orientation` payload |
 | `connection` | enum | `connected` \| `disconnected` |
 | `last_seen_rev` | int? | daemon rev of the last registry commit for this entry |
+| `placement` | object? \| null | **DS-149:** daemon-solved grid placement — `{"col","row","rot","grid":{"cols","rows"},"base"}`; `null` when unplaceable or disconnected (§9) |
+| `placement_reason` | string? | DS-149: why `placement` is null, when known (`"base"`, `"disconnected"`, or a solver reason, §9) |
 
 ```json
 {"MHKB03AA221252301767": {"kind": "knobs", "pid": 514, "slot": "1-4-3",
   "position": 78, "orientation": "horizontal", "connection": "connected",
-  "last_seen_rev": 554367}}
+  "last_seen_rev": 554367,
+  "placement": {"col": 4, "row": 0, "rot": 90, "grid": {"cols": 6, "rows": 4}, "base": "horizontal"}}}
 ```
 
 Read it with `ds get /devices --json`, stream it with `ds watch /devices --ndjson`, or over
@@ -156,7 +159,7 @@ The logical position **follows the slot**, not the serial:
 ## 7. Device lifecycle topics on the bus (and on `/preview/ws`)
 
 Topic grammar: `deck/device/<serial>/<event>` with event ∈ `connected | disconnected |
-orientation | moved | faders` (`docs/contracts/actions.md` §1). Payloads:
+orientation | moved | faders | placement` (`docs/contracts/actions.md` §1). Payloads:
 
 | topic | payload | meaning |
 |---|---|---|
@@ -164,6 +167,7 @@ orientation | moved | faders` (`docs/contracts/actions.md` §1). Payloads:
 | `deck/device/<serial>/moved` | `{"kind","pid","slot","position","orientation"}` | same serial, new slot (reseat to another connector or a rotation) |
 | `deck/device/<serial>/disconnected` | `{}` | module gone; its `/devices` entry flips to `connection:"disconnected"` |
 | `deck/device/<serial>/orientation` | `{"orientation":"horizontal"\|"vertical"}` | base tilt — deck-wide: re-keys every module, transposes the grid (§3), no USB event |
+| `deck/device/<serial>/placement` | `{"kind","slot","placement":{…}\|null,"reason"?}` | **DS-149:** this module's solved placement, republished on connected/moved/orientation change (and when its placement changes because another module moved); §9 |
 
 On the control socket: `ds watch deck/device/* --ndjson` (topic subscription, no leading
 `/`, `docs/contracts/cli.md`). On `/preview/ws`:
@@ -187,13 +191,14 @@ Example frames:
 {"op":"event","topic":"deck/device/MHKB03AA221252301767/moved","path":"/deck/device/MHKB03AA221252301767/moved","ts_ms":1732000001000,"payload":{"kind":"knobs","pid":514,"slot":"1-2-3","position":70,"orientation":"horizontal"}}
 {"op":"event","topic":"deck/device/MHBS01AA461251603330/orientation","path":"/deck/device/MHBS01AA461251603330/orientation","ts_ms":1732000002000,"payload":{"orientation":"vertical"}}
 {"op":"event","topic":"deck/device/MHKB03AA221252301767/disconnected","path":"/deck/device/MHKB03AA221252301767/disconnected","ts_ms":1732000003000,"payload":{}}
+{"op":"event","topic":"deck/device/MHKB03AA221252301767/placement","path":"/deck/device/MHKB03AA221252301767/placement","ts_ms":1732000003100,"payload":{"kind":"knobs","slot":"1-2-3","placement":{"col":0,"row":0,"rot":0,"grid":{"cols":6,"rows":4},"base":"horizontal"}}}
 {"op":"event","path":"/devices/MHKB03AA221252301767","rev":554368,"value":{"kind":"knobs","pid":514,"slot":"1-2-3","position":70,"orientation":"horizontal","connection":"connected","last_seen_rev":554368}}
 ```
 
 **Advertisement:** the `preview.hello` frame's `note` field lists exactly these
 subscriptions — the `/devices` state path and the `/deck/device/*` topic pattern with
-`deck/device/<serial>/{connected,disconnected,orientation,moved}` — so a client can discover
-them from the hello alone (`crates/ds-daemon/src/preview.rs`).
+`deck/device/<serial>/{connected,disconnected,orientation,moved,placement}` — so a client can
+discover them from the hello alone (`crates/ds-daemon/src/preview.rs`).
 
 ## 8. Worked example — a minimal consumer that renders the deck map
 
@@ -250,3 +255,62 @@ re-solved from its own `slot`, so the cell follows the connector and the new ser
 the cell (§6). The full working version — including the solver tie-breaks and the SVG
 rotation of tile content — is `clients/preview-web/app.js` (`// ---- deck map` block),
 served as a static app against any `--preview` daemon (see `clients/preview-web/README.md`).
+
+## 9. DS-149 — placement solved by the daemon (`/devices` fields + the `placement` topic)
+
+Since DS-149 the **daemon owns placement**: the solver and the matrix live in the
+`ds-device` crate (`crates/ds-device/src/placement.rs`, matrix embedded from
+`crates/ds-device/assets/placement-matrix.json` — a generated copy of
+`docs/discovery/salon-001/placement-matrix.json` kept in sync by
+`tools/gen_placement_matrix.py --sync-crate`/`--check`). It is the Rust port of
+`tools/placement_solver.py` with the same connector-cell semantics and tie-breaks as §4,
+so `/devices` and the `placement` topic are authoritative — a consumer can render the
+deck map straight from `placement` and does not need to re-solve (the in-page JS solver
+remains as the cross-checked reference implementation).
+
+**`/devices/<serial>` fields (DS-149)** — added to §1 (`schemas/state.json` `$defs.device`):
+
+```json
+"placement": {"col": 0, "row": 0, "rot": 90,
+              "grid": {"cols": 6, "rows": 4}, "base": "horizontal"}
+```
+
+- `col`/`row`: top-left cell of the module footprint on the orientation's grid — may be
+  negative when the module overhangs the edge (≥ 1 cell stays on the base, §3).
+- `rot`: **CCW-positive degrees on that grid** ∈ {0, 90, 180, 270}; SVG/CSS consumers apply
+  `rotate(-rot)` (§5).
+- `grid`: `{"cols":6,"rows":4}` when `base:"horizontal"`; `{"cols":4,"rows":6}` when
+  `base:"vertical"`.
+- `base`: `"horizontal"` \| `"vertical"` — the deck-wide tilt switch (§2/§3).
+- `placement` is **null when the module is unplaceable or disconnected**; then
+  `placement_reason` carries the known reason: `"base"` (the base MCU is not placed on
+  its own grid), `"disconnected"`, or a solver reason (e.g. `"no matrix entry for
+  keys@9-9"`, `"connector 1-1-3 already taken by faders@1-1-3"`, `"no free candidate:
+  all N candidate(s) for …@… overlap placed modules"`, `"no candidate keeps >= 1 cell on
+  the CxR base"`).
+
+**Vertical base (§3/§4):** horizontal → grid 6×4; vertical → the transpose
+`(c,r) → (r, 5−c)` (i.e. `(row, FLAT_COLS−1−col)`), `rot → (rot+90) % 360`, grid 4×6
+(DS-137 camera-verified). The daemon applies this inside the solver, so both `placement`
+and the `grid`/`base` fields always describe the orientation's own grid.
+
+**Topic `deck/device/<serial>/placement`** — emitted on `connected`, `moved`, a base
+orientation change, and whenever another module's move changes this module's solved
+placement. Payload:
+
+```json
+{"kind": "knobs", "slot": "1-2-3",
+ "placement": {"col": 0, "row": 0, "rot": 90, "grid": {"cols": 6, "rows": 4}, "base": "horizontal"}}
+{"kind": "dial", "slot": "9-9", "placement": null, "reason": "no matrix entry for dial@9-9"}
+```
+
+`reason` is present exactly when `placement` is null and the reason is known. Subscribe
+with `deck/device/*` (or `/deck/device/*` on `/preview/ws`, §7); the `/devices` state
+event for the same serial carries the same `placement` in `value`.
+
+**Screen frames vs. placement — the split of responsibility:** the platform streams each
+screen's **raw frame unrotated** (module-local pixels, `/preview` `frame` op /
+`ds frame <target>` — the `keys`/`dial` panel images are module-local, §5). The
+**consumer rotates the frame per `placement.rot`** (SVG `rotate(-rot)` about the module
+center, §5) and places the module body at `placement.col/row` on the `placement.grid`.
+The daemon never rotates frame pixels; it only solves `placement`.

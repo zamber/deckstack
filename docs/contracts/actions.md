@@ -12,6 +12,8 @@ deck/control/<control>/<aspect>      control: … | base;  aspect: led | backlig
                                      changes — led on base/knobs/faders/rollers,
                                      backlight on keys/dial — not device input)
 deck/device/<serial>/<event>         connected | disconnected | orientation | moved | faders
+                                     | placement (DS-149: daemon-solved grid placement,
+                                     see placement.md §9)
 deck/system/<event>                  start | stop | rev | binding-error | exec | crash-recovered
 daemon/<event>                       start | stop | reload        (daemon lifecycle namespace)
 app/<sender>/<topic>                 any external program (ds emit app/focus/changed …)
@@ -38,9 +40,10 @@ task (`ds-vdevctl inject` on the virtual device, real HID in phase 2):
 | base orientation | `deck/device/<serial>/orientation` | `{"orientation"}` |
 
 The device-lifecycle payloads — `connected`/`moved` carry the DS-112 placement identity
-`{"device"?, "kind", "pid", "slot", "position", "orientation"}`, `disconnected` is empty —
-and the consumer model for them (placement matrix, reconnect handling, `/devices`
-subscription) are specified in `docs/contracts/placement.md` §6/§7 (DS-133).
+`{"device"?, "kind", "pid", "slot", "position", "orientation"}`, `disconnected` is empty,
+`placement` carries `{"kind","slot","placement":{…}|null,"reason"?}` — and the consumer
+model for them (placement matrix, reconnect handling, `/devices` subscription) are
+specified in `docs/contracts/placement.md` §6/§7/§9 (DS-133/DS-149).
 
 `long`/`double` need hold/double timing and are synthesized later (DS-042).
 

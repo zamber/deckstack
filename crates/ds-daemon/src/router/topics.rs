@@ -10,6 +10,7 @@
 //!                                     (DS-144: state aspects published on committed
 //!                                     LED/backlight changes, not device input)
 //! deck/device/<serial>/<event>        connected | disconnected | orientation | faders
+//!                                     | moved | placement (DS-149 solved placement)
 //! deck/system/<event>                 start | stop | rev | binding-error | exec | crash-recovered
 //! daemon/<event>                      daemon lifecycle (start | stop | …) — the `daemon/*`
 //!                                     namespace of the router component doc
@@ -59,13 +60,16 @@ pub fn is_gesture_or_aspect(seg: &str) -> bool {
 }
 
 /// Events of `deck/device/<serial>/<event>` (`moved` = DS-112 placement change: the module's
-/// (slot, orientation) identity key changed, e.g. a reseat in another connector).
-pub const DEVICE_EVENTS: [&str; 5] = [
+/// (slot, orientation) identity key changed, e.g. a reseat in another connector;
+/// `placement` = DS-149 daemon-solved grid placement, republished on connected/moved/
+/// orientation change).
+pub const DEVICE_EVENTS: [&str; 6] = [
     "connected",
     "disconnected",
     "orientation",
     "faders",
     "moved",
+    "placement",
 ];
 
 /// Events of `deck/system/<event>` (actions.md §1).

@@ -17,6 +17,10 @@ description = "Device-agnostic driver core for MasterHub decks: transport trait,
 # libusb-1.0 through pkg-config, no libusb crates are added).
 [dependencies]
 ds-protocol = { path = "../ds-protocol" }
+# DS-149: the placement solver embeds and parses the generated placement matrix
+# (assets/placement-matrix.json) and serializes Placement for /devices + bus events.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 mh-device = { git = "https://github.com/Przemotar/hubdeck.git", rev = "26364e2fdcf86df6c459ea0e940f1dd5ca84cde7" }
 hidapi = { version = "2.6", default-features = false }
 sha2 = "0.10"

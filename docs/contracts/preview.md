@@ -30,8 +30,9 @@ deck state without any risk of mutation:
   `preview.snapshot` (`{rev, state, actions}`); the client may then `subscribe` /
   `unsubscribe` / `get` / `ping` (see §4) and receives live bus `event` frames. The
   `preview.hello` `note` advertises the recommended subscriptions: the `/devices`
-  state path (deck placement) and the `/deck/device/*` topic pattern (device
-  connect/disconnect/moved/orientation) — see §4 and `docs/contracts/placement.md`.
+  state path (deck placement, incl. the DS-149 `placement` field) and the
+  `/deck/device/*` topic pattern (device connect/disconnect/moved/orientation/placement)
+  — see §4 and `docs/contracts/placement.md`.
 
 ## 2. Localhost-only and auth (T7)
 
@@ -82,9 +83,12 @@ payload?}` (the historical event shape, `docs/contracts/ipc.md` §2), and
 subscriptions a deck-map consumer needs — the `/devices` state path
 (`{"op":"subscribe","path":"/devices"}`, events on `/devices/<serial>` with `rev`) and the
 device-lifecycle topic pattern `{"op":"subscribe","path":"/deck/device/*"}`
-(`deck/device/<serial>/{connected,disconnected,orientation,moved}`, topic events with
-`payload`, no `rev`). Payloads and the placement/reconnect model:
-`docs/contracts/placement.md` §6/§7. Any other state path (`/controls`, `/bindings`,
+(`deck/device/<serial>/{connected,disconnected,orientation,moved,placement}`, topic events
+with `payload`, no `rev`; the DS-149 `placement` topic carries the daemon-solved grid
+placement — `docs/contracts/placement.md` §9). Payloads and the placement/reconnect model:
+`docs/contracts/placement.md` §6/§7/§9. `/preview/api/state` passes `/devices` through
+unchanged, so the snapshot's `devices` entries carry the same `placement` /
+`placement_reason` fields as the state. Any other state path (`/controls`, `/bindings`,
 `/plugins`, …) or topic root (`/deck/…`, `/app/…`, `/daemon/…`) subscribes the same way.
 **LED/backlight (DS-144):** subscribe `/controls` for the state events of
 `/controls/{base,knobs,faders,rollers}/led` and `/controls/{keys,dial}/brightness`, and/or

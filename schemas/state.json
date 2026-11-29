@@ -216,7 +216,25 @@
         "position": {"type": "integer", "minimum": 0, "maximum": 127, "description": "DS-112: connector index derived from the slot's port path (base-4 decode tagged by path length; SALON-001 connector grid)."},
         "orientation": {"enum": ["horizontal", "vertical"], "description": "DS-112: base orientation at seating — mirrors the deck/device/<serial>/orientation event payload (flat=0x01 horizontal, upright=0x00 vertical)."},
         "connection": {"enum": ["connected", "disconnected"]},
-        "last_seen_rev": {"type": "integer", "minimum": 0}
+        "last_seen_rev": {"type": "integer", "minimum": 0},
+        "placement": {
+          "oneOf": [
+            {"type": "null"},
+            {
+              "type": "object",
+              "required": ["col", "row", "rot", "grid", "base"],
+              "properties": {
+                "col": {"type": "integer", "description": "DS-149: top-left cell of the module footprint on the orientation's grid (may be negative when the module overhangs the edge)."},
+                "row": {"type": "integer"},
+                "rot": {"enum": [0, 90, 180, 270], "description": "CCW-positive degrees on the orientation's grid; SVG/CSS consumers apply rotate(-rot)."},
+                "grid": {"type": "object", "required": ["cols", "rows"], "properties": {"cols": {"type": "integer"}, "rows": {"type": "integer"}}},
+                "base": {"enum": ["horizontal", "vertical"]}
+              }
+            }
+          ],
+          "description": "DS-149: solved grid placement (null when unplaceable or disconnected — see placement_reason)."
+        },
+        "placement_reason": {"type": "string", "description": "DS-149: why placement is null, when known (e.g. \"base\", \"disconnected\", solver reasons)."}
       }
     }
   }
