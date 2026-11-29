@@ -1,0 +1,259 @@
+{
+ "backend": "daemon",
+ "backend_note": "daemon placement (DS-149)",
+ "devices": {
+  "3-2_4_2_1_0": {
+   "connection": "disconnected",
+   "kind": "rollers",
+   "orientation": "horizontal",
+   "pid": 516,
+   "placement": null,
+   "placement_reason": "disconnected",
+   "position": 29,
+   "slot": "4-2",
+   "source": "daemon"
+  },
+  "MHBS01AA461251603330": {
+   "connection": "connected",
+   "kind": "m0-base",
+   "orientation": "horizontal",
+   "pid": 502,
+   "placement": null,
+   "placement_reason": "base",
+   "position": 79,
+   "slot": "1-4-4",
+   "source": "event"
+  },
+  "MHDD01AA221252301435": {
+   "connection": "connected",
+   "kind": "dial",
+   "orientation": "horizontal",
+   "pid": 518,
+   "placement": {
+    "base": "horizontal",
+    "col": 0,
+    "grid": {
+     "cols": 6,
+     "rows": 4
+    },
+    "rot": 0,
+    "row": 0
+   },
+   "position": 70,
+   "slot": "1-2-3",
+   "source": "event"
+  },
+  "MHKB03AA221252301767": {
+   "connection": "connected",
+   "kind": "knobs",
+   "orientation": "horizontal",
+   "pid": 514,
+   "placement": {
+    "base": "horizontal",
+    "col": 0,
+    "grid": {
+     "cols": 6,
+     "rows": 4
+    },
+    "rot": 180,
+    "row": 2
+   },
+   "position": 31,
+   "slot": "4-4",
+   "source": "event"
+  },
+  "MHKD15AA431251602831": {
+   "connection": "connected",
+   "kind": "keys",
+   "orientation": "horizontal",
+   "pid": 510,
+   "placement": {
+    "base": "horizontal",
+    "col": 2,
+    "grid": {
+     "cols": 6,
+     "rows": 4
+    },
+    "rot": 0,
+    "row": 0
+   },
+   "position": 23,
+   "slot": "2-4",
+   "source": "event"
+  },
+  "MHRR02AA411251602062": {
+   "connection": "connected",
+   "kind": "rollers",
+   "orientation": "horizontal",
+   "pid": 516,
+   "placement": null,
+   "placement_reason": "no free candidate: all 1 candidate(s) for rollers@4-3 overlap placed modules",
+   "position": 30,
+   "slot": "4-3",
+   "source": "daemon"
+  }
+ },
+ "error": null,
+ "grid": [
+  6,
+  4
+ ],
+ "orientation": "horizontal",
+ "placements": [
+  {
+   "base": "horizontal",
+   "cells": [
+    [
+     0,
+     0
+    ],
+    [
+     1,
+     0
+    ],
+    [
+     0,
+     1
+    ],
+    [
+     1,
+     1
+    ]
+   ],
+   "col": 0,
+   "connection": "connected",
+   "connector": null,
+   "grid": {
+    "cols": 6,
+    "rows": 4
+   },
+   "h": 2,
+   "kind": "dial",
+   "orientation": "horizontal",
+   "position": 70,
+   "rot": 0,
+   "row": 0,
+   "serial": "MHDD01AA221252301435",
+   "slot": "1-2-3",
+   "w": 2
+  },
+  {
+   "base": "horizontal",
+   "cells": [
+    [
+     0,
+     2
+    ],
+    [
+     1,
+     2
+    ],
+    [
+     0,
+     3
+    ],
+    [
+     1,
+     3
+    ]
+   ],
+   "col": 0,
+   "connection": "connected",
+   "connector": null,
+   "grid": {
+    "cols": 6,
+    "rows": 4
+   },
+   "h": 2,
+   "kind": "knobs",
+   "orientation": "horizontal",
+   "position": 31,
+   "rot": 180,
+   "row": 2,
+   "serial": "MHKB03AA221252301767",
+   "slot": "4-4",
+   "w": 2
+  },
+  {
+   "base": "horizontal",
+   "cells": [
+    [
+     2,
+     0
+    ],
+    [
+     3,
+     0
+    ],
+    [
+     4,
+     0
+    ],
+    [
+     5,
+     0
+    ],
+    [
+     2,
+     1
+    ],
+    [
+     3,
+     1
+    ],
+    [
+     4,
+     1
+    ],
+    [
+     5,
+     1
+    ],
+    [
+     2,
+     2
+    ],
+    [
+     3,
+     2
+    ],
+    [
+     4,
+     2
+    ],
+    [
+     5,
+     2
+    ]
+   ],
+   "col": 2,
+   "connection": "connected",
+   "connector": null,
+   "grid": {
+    "cols": 6,
+    "rows": 4
+   },
+   "h": 3,
+   "kind": "keys",
+   "orientation": "horizontal",
+   "position": 23,
+   "rot": 0,
+   "row": 0,
+   "serial": "MHKD15AA431251602831",
+   "slot": "2-4",
+   "w": 4
+  },
+  {
+   "cells": [],
+   "connection": "connected",
+   "kind": "rollers",
+   "orientation": "horizontal",
+   "position": 30,
+   "serial": "MHRR02AA411251602062",
+   "slot": "4-3",
+   "unplaced": "no free candidate: all 1 candidate(s) for rollers@4-3 overlap placed modules"
+  }
+ ],
+ "rev": 7,
+ "source": "daemon"
+}

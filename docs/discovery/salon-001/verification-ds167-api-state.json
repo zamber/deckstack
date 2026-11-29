@@ -1,0 +1,95 @@
+{
+ "devices": {
+  "3-2_4_2_1_0": {
+   "connection": "disconnected",
+   "kind": "rollers",
+   "last_seen_rev": 24406,
+   "orientation": "horizontal",
+   "pid": 516,
+   "placement": null,
+   "placement_reason": "disconnected",
+   "position": 29,
+   "slot": "4-2"
+  },
+  "MHBS01AA461251603330": {
+   "connection": "connected",
+   "kind": "m0-base",
+   "last_seen_rev": 24406,
+   "orientation": "horizontal",
+   "pid": 502,
+   "placement": null,
+   "placement_reason": "base",
+   "position": 79,
+   "slot": "1-4-4"
+  },
+  "MHDD01AA221252301435": {
+   "connection": "connected",
+   "kind": "dial",
+   "last_seen_rev": 24406,
+   "orientation": "horizontal",
+   "pid": 518,
+   "placement": {
+    "base": "horizontal",
+    "col": 0,
+    "grid": {
+     "cols": 6,
+     "rows": 4
+    },
+    "rot": 0,
+    "row": 0
+   },
+   "position": 70,
+   "slot": "1-2-3"
+  },
+  "MHKB03AA221252301767": {
+   "connection": "connected",
+   "kind": "knobs",
+   "last_seen_rev": 24406,
+   "orientation": "horizontal",
+   "pid": 514,
+   "placement": {
+    "base": "horizontal",
+    "col": 0,
+    "grid": {
+     "cols": 6,
+     "rows": 4
+    },
+    "rot": 180,
+    "row": 2
+   },
+   "position": 31,
+   "slot": "4-4"
+  },
+  "MHKD15AA431251602831": {
+   "connection": "connected",
+   "kind": "keys",
+   "last_seen_rev": 24406,
+   "orientation": "horizontal",
+   "pid": 510,
+   "placement": {
+    "base": "horizontal",
+    "col": 2,
+    "grid": {
+     "cols": 6,
+     "rows": 4
+    },
+    "rot": 0,
+    "row": 0
+   },
+   "position": 23,
+   "slot": "2-4"
+  },
+  "MHRR02AA411251602062": {
+   "connection": "connected",
+   "kind": "rollers",
+   "last_seen_rev": 24406,
+   "orientation": "horizontal",
+   "pid": 516,
+   "placement": null,
+   "placement_reason": "no free candidate: all 1 candidate(s) for rollers@4-3 overlap placed modules",
+   "position": 30,
+   "slot": "4-3"
+  }
+ },
+ "rev": 24414
+}

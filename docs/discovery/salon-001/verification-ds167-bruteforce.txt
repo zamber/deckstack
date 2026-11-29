@@ -1,0 +1,10 @@
+rot   0: brute==worktree True  permutation True  tile-rot-CW-by-rot True
+rot  90: brute==worktree True  permutation True  tile-rot-CW-by-rot True
+rot 180: brute==worktree True  permutation True  tile-rot-CW-by-rot True
+rot 270: brute==worktree True  permutation True  tile-rot-CW-by-rot True
+streaming.md window geometry present in contract: True | worktree xs/ys: (5, 104, 203, 303, 402) (1, 101, 199) match: True
+KIND_OFFSET: {'keys': 0, 'dial': 0}
+_screen_degrees(keys) at rot 90: got 90, expect (rot+off)%360=90, match True
+_screen_degrees(dial) at rot 270: got 270, expect (rot+off)%360=270, match True
+VERDICT: PASS
+exit=0
