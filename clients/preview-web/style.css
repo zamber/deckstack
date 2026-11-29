@@ -23,8 +23,8 @@ body {
 header {
   display: flex;
   align-items: baseline;
-  gap: 16px;
-  padding: 10px 16px;
+  gap: 12px;
+  padding: 8px 12px;
   background: var(--panel);
   border-bottom: 1px solid var(--line);
 }
@@ -35,8 +35,8 @@ header h1 { font-size: 16px; margin: 0; font-weight: 600; }
 .rev { margin-left: auto; color: var(--dim); font-size: 12px; font-family: ui-monospace, monospace; }
 
 .connect-panel {
-  margin: 12px 16px;
-  padding: 12px 16px;
+  margin: 10px 12px;
+  padding: 10px 12px;
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -61,19 +61,25 @@ header h1 { font-size: 16px; margin: 0; font-weight: 600; }
 }
 .hidden { display: none; }
 
+/* DS-148: two-column body — the deck map spans the full width on row 1, the
+   controls and inspector share row 2 (previously a 3-column grid left the
+   third column empty next to the inspector). Tightened paddings/gaps. */
 main {
   display: grid;
-  grid-template-columns: minmax(340px, 1fr) minmax(340px, 1.2fr) minmax(300px, 1fr);
-  gap: 12px;
-  padding: 12px 16px;
+  grid-template-columns: minmax(300px, 1fr) minmax(320px, 1.4fr);
+  gap: 10px;
+  padding: 10px 12px;
   align-items: start;
 }
-@media (max-width: 1100px) { main { grid-template-columns: 1fr; } }
+@media (max-width: 1100px) {
+  main { grid-template-columns: 1fr; }
+  .controls-wrap, .inspector { grid-column: 1 / -1; }
+}
 section, aside {
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 8px;
-  padding: 10px 14px;
+  padding: 8px 12px;
 }
 h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--dim); margin: 4px 0 10px; }
 .hint { color: var(--dim); font-size: 12px; }
@@ -211,8 +217,40 @@ text { fill: var(--text); font-family: ui-monospace, monospace; }
 /* dial/knob pointer tick */
 .dial-tick { fill: #e6edf3; stroke: none; }
 
-.deck-wrap { grid-column: 1 / -1; }
-.deck-wrap { min-width: 640px; }
+/* DS-148: the deck pane hosts the loading overlay and no longer forces a
+   640px min-width (it made narrow viewports scroll horizontally for no gain;
+   the 1100px media query already stacks the grid). The SVG itself is cropped
+   to its content by app.js, so the deck map fills this pane's width. */
+.deck-wrap { grid-column: 1 / -1; min-width: 0; position: relative; }
+.controls-wrap { grid-column: 1; }
+.inspector { grid-column: 2; }
+
+/* DS-148: loading overlay in the deck pane — visible from first paint until
+   the first preview.snapshot, then it fades out (app.js toggles .fade/.hidden) */
+.deck-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  background: rgba(13, 13, 17, 0.78);
+  transition: opacity 0.45s ease;
+}
+.deck-overlay.fade { opacity: 0; pointer-events: none; }
+.deck-overlay.hidden { display: none; }
+.deck-overlay .spinner {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 3px solid var(--line);
+  border-top-color: var(--accent);
+  animation: ds148-spin 0.9s linear infinite;
+}
+@keyframes ds148-spin { to { transform: rotate(360deg); } }
+.deck-overlay .overlay-text { color: var(--dim); font-size: 13px; }
 
 /* DS-144: live LED/backlight rendering — base slab glow + rim, screen backlight
    glow/ring, control-tile indicators, inspector swatch + backlight bar */

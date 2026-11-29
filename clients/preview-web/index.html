@@ -4,7 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>deckstack preview — deck map &amp; plugin action mappings (DS-121)</title>
-<link rel="stylesheet" href="style.css?v=9">
+<link rel="preload" as="fetch" href="placement-matrix.json" crossorigin>
+<link rel="stylesheet" href="style.css?v=10">
 </head>
 <body>
 <header>
@@ -26,10 +27,14 @@
 </section>
 
 <main>
-  <section class="deck-wrap" style="flex-basis:100%">
+  <section class="deck-wrap">
 
     <h2>deck <span id="orientation" class="badge">orientation: unknown</span> <span id="devcount" class="badge">devices: 0</span></h2>
     <svg id="deck" role="img" aria-label="base connector grid with modules"></svg>
+    <div id="deck-overlay" class="deck-overlay">
+      <div class="spinner" aria-hidden="true"></div>
+      <div id="deck-overlay-text" class="overlay-text">connecting to daemon…</div>
+    </div>
     <p class="hint">physical layout from the SALON-001 connector map: modules drawn at their mapped connector with rotation, live screen previews and connection status.</p>
   </section>
 
@@ -46,6 +51,6 @@
 </main>
 
 <script src="config.js"></script>
-<script src="app.js?v=27"></script>
+<script src="app.js?v=28"></script>
 </body>
 </html>
