@@ -170,6 +170,28 @@
         // same change into state (the /controls state event carries it too; applying both
         // is idempotent), so a consumer subscribed to /deck alone still updates.
         if (msg.topic && msg.payload) { applyAspectTopic(msg.topic, msg.payload); }
+        // DS-156: deck/device/<serial>/placement (DS-149) topic events mirror the
+        // daemon-solved placement into /devices so the map re-renders from them too
+        // (the /devices state event carries the same fields; both are idempotent).
+        // The "/deck" prefix subscription from onopen already covers the topic.
+        if (msg.topic && msg.topic.indexOf("deck/device/") === 0 && msg.payload) {
+          var ts = segs(msg.topic); // [deck, device, <serial>, <event>]
+          if (ts.length >= 4 && ts[3] === "placement") {
+            var sn = ts[2];
+            if (!state.devices) { state.devices = {}; }
+            var dv = state.devices[sn] || (state.devices[sn] = {});
+            if (msg.payload.kind !== undefined) { dv.kind = msg.payload.kind; }
+            if (msg.payload.slot !== undefined) { dv.slot = msg.payload.slot; }
+            if (Object.prototype.hasOwnProperty.call(msg.payload, "placement")) {
+              dv.placement = msg.payload.placement;
+            }
+            if (Object.prototype.hasOwnProperty.call(msg.payload, "reason")) {
+              dv.placement_reason = msg.payload.reason;
+            }
+            onDevicesEvent();
+            return;
+          }
+        }
         if (typeof msg.rev === "number") { state.rev = msg.rev; }
         if (msg.path && msg.path.indexOf("/devices") === 0) { onDevicesEvent(); return; }
         renderSoon();
@@ -232,11 +254,13 @@
   }
 
   // ---- deck map --------------------------------------------------------------
-  // Placement is DEDUCED, never read from the hardware's (unreliable) rotation
-  // readout: the DS-122 matrix (placement-matrix.json, derived from the recorded
-  // SALON-001 sweeps) maps each (kind, slot) to its connector cell + absolute
-  // rotation on the flat 6x4 grid, and the DS-123 solver fits the connected
-  // modules onto the grid. Cross-position rule: the connector cell is the module
+  // Placement is never read from the hardware's (unreliable) rotation readout.
+  // DS-156: when the daemon solves placement (DS-149), /devices[].placement is
+  // used directly (grid/base/rot already transposed by the daemon); modules
+  // without a daemon placement fall back to the local DS-122 matrix solver
+  // (placement-matrix.json + DS-123 solver below), marked "solved locally".
+  // The matrix maps each (kind, slot) to its connector cell + absolute rotation
+  // on the flat 6x4 grid. Cross-position rule: the connector cell is the module
   // corner nearest the deck center (the corner indicator sits diagonally across
   // from the connector). Modules may overhang the edge but keep >= 1 cell on base.
   var MATRIX = {};
@@ -361,23 +385,68 @@
     return vertical ? { col: row, row: FLAT_COLS - 1 - col } : { col: col, row: row };
   }
   function mapRot(rot, vertical) { return vertical ? (rot + 90) % 360 : rot; }
+  // DS-156: normalize a daemon placement_reason (DS-149) into the same short
+  // vocabulary the local solver uses, so the off-deck strip reads the same on
+  // both daemon generations.
+  function classifyReason(d, fallback) {
+    if (d.connection === "disconnected") { return "disconnected"; }
+    var r = d.placement_reason || "";
+    if (r.indexOf("no matrix entry") >= 0) { return "no matrix entry"; }
+    if (r) { return "no fit"; }
+    return fallback || "unplaced";
+  }
+  // DS-156: consume the daemon-solved placement (DS-149) when the /devices entry
+  // carries one: placement {col,row,rot,grid{cols,rows},base} is already
+  // transposed for a vertical base and rot is CCW-positive (SVG rotate(-rot)),
+  // so it is used as-is. Modules with placement === null or with no placement
+  // field at all (old daemon without DS-149) fall back to the embedded-matrix
+  // solver below and are marked local:true ("solved locally" tooltip).
+  // The daemon-placed modules are laid down first and occupy their cells, so the
+  // fallback solver never overlaps them.
   function solvePlacement(devs, orientation) {
     var vertical = orientation === "vertical";
     var cols = vertical ? FLAT_ROWS : FLAT_COLS, rows = vertical ? FLAT_COLS : FLAT_ROWS;
-    var cx = (cols - 1) / 2, cy = (rows - 1) / 2;
     var mods = Object.keys(devs).map(function (s) { return { serial: s, d: devs[s] || {} }; })
       .filter(function (m) { return !/base$/.test(m.d.kind || ""); });
-    mods.sort(function (a, b) {
+    var used = {}, out = [], rest = [];
+    mods.forEach(function (m) {
+      var d = m.d, pl = d.placement;
+      if (d.connection === "disconnected") {
+        out.push({ serial: m.serial, d: d, unplaced: "disconnected", local: false });
+        return;
+      }
+      if (pl && typeof pl === "object" && typeof pl.col === "number" &&
+          typeof pl.row === "number" && typeof pl.rot === "number") {
+        // daemon placement: use directly; the grid fields carry the base shape
+        if (pl.grid && typeof pl.grid.cols === "number" && typeof pl.grid.rows === "number") {
+          cols = pl.grid.cols; rows = pl.grid.rows;
+        }
+        var fp0 = FOOTPRINT[d.kind] || [2, 1];
+        var rs = rotSize(fp0, pl.rot);
+        var p = { serial: m.serial, d: d, col: pl.col, row: pl.row, w: rs[0], h: rs[1], rot: pl.rot, local: false };
+        markCells(used, p.col, p.row, p.w, p.h);
+        out.push(p);
+      } else {
+        rest.push(m); // no daemon placement: local solver below
+      }
+    });
+    // fallback for the rest: DS-123 solver over the embedded matrix (old daemons,
+    // or a null placement) — largest footprint first, matrix candidates, vertical
+    // transpose via mapCell/mapRot, ranked by orientation bias, then
+    // connector-nearest-center, then (col,row,rot).
+    rest.sort(function (a, b) {
       var fa = FOOTPRINT[a.d.kind] || [2, 1], fb = FOOTPRINT[b.d.kind] || [2, 1];
       return (fb[0] * fb[1] - fa[0] * fa[1]) || ((a.d.kind + "@" + a.d.slot) < (b.d.kind + "@" + b.d.slot) ? -1 : 1);
     });
-    var used = {}, out = [];
-    mods.forEach(function (m) {
+    var cx = (cols - 1) / 2, cy = (rows - 1) / 2;
+    rest.forEach(function (m) {
       var d = m.d;
-      if (d.connection === "disconnected") { out.push({ serial: m.serial, d: d, unplaced: "disconnected" }); return; }
       var fp = FOOTPRINT[d.kind] || [2, 1];
       var entry = MATRIX[d.kind + "@" + (d.slot || "")];
-      if (!entry) { out.push({ serial: m.serial, d: d, unplaced: "no matrix entry" }); return; }
+      if (!entry) {
+        out.push({ serial: m.serial, d: d, unplaced: classifyReason(d, "no matrix entry"), local: false });
+        return;
+      }
       var entryRots = entry.rotations || [entry.rot || 0];
       var baseRots = SQUARE_KINDS[d.kind] ? [0, 90, 180, 270] : entryRots;
       var cands = [];
@@ -395,15 +464,30 @@
         var pref = entryRots.indexOf(r0) >= 0 ? 0 : 1;
         cands.push({ col: tl.col, row: tl.row, w: tl.w, h: tl.h, rot: rot, bias: bias, pref: pref, cd: dcx + dcy });
       });
-      if (!cands.length) { out.push({ serial: m.serial, d: d, unplaced: "connector taken / no fit" }); return; }
+      if (!cands.length) {
+        out.push({ serial: m.serial, d: d, unplaced: classifyReason(d, "connector taken / no fit"), local: false });
+        return;
+      }
       cands.sort(function (a, b) {
         return (a.pref - b.pref) || (a.bias - b.bias) || (a.cd - b.cd) || (a.col - b.col) || (a.row - b.row) || (a.rot - b.rot);
       });
       var p = cands[0];
       markCells(used, p.col, p.row, p.w, p.h);
-      out.push({ serial: m.serial, d: d, col: p.col, row: p.row, w: p.w, h: p.h, rot: p.rot });
+      out.push({ serial: m.serial, d: d, col: p.col, row: p.row, w: p.w, h: p.h, rot: p.rot, local: true });
     });
     return out;
+  }
+  // DS-156: the slab grid dims come from the daemon placement's grid fields when
+  // present (they already encode horizontal 6x4 / vertical 4x6), else from the
+  // base orientation as before.
+  function gridDims(devs, vertical) {
+    for (var s in devs) {
+      var p = (devs[s] || {}).placement;
+      if (p && p.grid && typeof p.grid.cols === "number" && typeof p.grid.rows === "number") {
+        return { cols: p.grid.cols, rows: p.grid.rows };
+      }
+    }
+    return { cols: vertical ? FLAT_ROWS : FLAT_COLS, rows: vertical ? FLAT_COLS : FLAT_ROWS };
   }
 
   // DS-131: the deck SVG is rebuilt only when something it draws changed —
@@ -437,6 +521,7 @@
       p.d.kind === "rollers" ? (c.rollers || null) : null;
     return p.col + "," + p.row + "," + p.w + "," + p.h + "," + p.rot + "|" +
       p.d.kind + "@" + (p.d.slot || "?") + ":" + (p.d.connection || "?") + "|" +
+      "loc=" + (p.local ? 1 : 0) + "|" +
       JSON.stringify(drawn);
   }
 
@@ -453,7 +538,9 @@
     document.getElementById("orientation").textContent =
       "orientation: " + (vertical ? "vertical (4×6)" : "flat (6×4)");
     var CELL = 96, GAP = 8, U = CELL + GAP;
-    var cols = vertical ? FLAT_ROWS : FLAT_COLS, rows = vertical ? FLAT_COLS : FLAT_ROWS;
+    // DS-156: slab dims come from the daemon placement's grid fields when present
+    var gd = gridDims(state.devices || {}, vertical);
+    var cols = gd.cols, rows = gd.rows;
     var M = 4; // margin cells around the slab for overhanging modules
     var W = (cols + 2 * M) * U + GAP, H = (rows + 2 * M) * U + GAP;
     var OX = M * U + GAP, OY = M * U + GAP;
@@ -715,6 +802,12 @@
       return img;
     }
     var g = svgEl("g", { "class": "module m-" + d.kind + (disc ? " disconnected" : ""), "data-serial": serial, transform: "translate(" + x + "," + y + ")" }, svg);
+    // DS-156: a module placed by the local fallback solver (no daemon placement)
+    // is marked subtly — hover tooltip only
+    if (p && p.local) {
+      svgEl("title", {}, g).textContent =
+        "solved locally (daemon reported no placement for this module)";
+    }
     // hubdeck ModuleBody: bevelled dark body, black inner edge, face gradient,
     // top highlight, gloss, and the light-grey accent on one short side
     svgEl("rect", { x: 3, y: 3, width: w - 6, height: h - 6, rx: 17, "class": "body-outer" }, g);
@@ -1293,7 +1386,12 @@
     var devs = state.devices || {};
     return Object.keys(devs).sort().map(function (s) {
       var d = devs[s] || {};
-      return s + ":" + (d.kind || "?") + "@" + (d.slot || "?") + ":" + (d.connection || "?");
+      // DS-156: placement + reason are part of the signature, so a placement-only
+      // change (moved/orientation re-solve) re-renders even when kind/slot/connection
+      // look unchanged
+      var pl = d.placement === undefined ? "none" : JSON.stringify(d.placement);
+      return s + ":" + (d.kind || "?") + "@" + (d.slot || "?") + ":" + (d.connection || "?") +
+        ":p" + pl + ":r" + (d.placement_reason || "");
     }).join("|");
   }
   function syncDevicesBadge(flash) {

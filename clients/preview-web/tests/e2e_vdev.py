@@ -192,6 +192,7 @@ DOM_SNAPSHOT_JS = r"""
       w: Math.round((bw + 24) / U), h: Math.round((bh + 24) / U),
       serial: g.getAttribute('data-serial'),
       disc: g.getAttribute('class').indexOf('disconnected') >= 0,
+      loc: !!g.querySelector('title'),   // DS-156: "solved locally" tooltip on fallback-placed modules
       imgLen: im ? (im.getAttribute('href') || '').length : 0
     };
   });
@@ -265,9 +266,23 @@ def vdev_slots() -> dict:
     return slots
 
 
+def _classify_reason(reason: str) -> str:
+    """Same normalization app.js applies (DS-156): the short off-deck vocabulary."""
+    if "no matrix entry" in (reason or ""):
+        return "no matrix entry"
+    return "no fit"
+
+
 def expected_from_state(st: dict):
-    """Run tools/placement_solver.py over the daemon-reported device set with
-    the FULL served matrix and connector-cell semantics (mirrors app.js)."""
+    """Expected DOM placements, mirroring app.js exactly per daemon generation
+    (DS-156):
+    - a /devices entry with a non-null `placement` object (DS-149 daemon) is used
+      DIRECTLY — placed first, occupying its cells, no local marker (loc=False);
+    - an entry with no `placement` field (old daemon) or placement == null falls
+      back to the embedded-matrix solver: greedy largest-first over the remaining
+      modules with the daemon-placed cells pre-occupied, ranked by the golden
+      tools/placement_solver.py bias key (loc=True "solved locally" marker).
+    Off-deck reasons use the same short vocabulary on both generations."""
     devs, orientation = [], "horizontal"
     for serial, d in (st.get("devices") or {}).items():
         kind = d.get("kind") or ""
@@ -280,21 +295,47 @@ def expected_from_state(st: dict):
             "slot": d.get("slot"),
             "connection": d.get("connection", "connected"),
             "_serial": serial,
+            "_pl": d.get("placement") if "placement" in d else "absent",
+            "_reason": d.get("placement_reason") or "",
         })
-    clean = [{k: v for k, v in d.items() if k != "_serial"} for d in devs]
-    res = ps.solve(clean, orientation, matrix=MATRIX, connector_semantics=True)
+    cols, rows = ps.grid_dims(orientation)
     out = {}
-    for d, r in zip(devs, res):
-        key = (d["kind"], d.get("slot"))
+    occupied = set()
+    # phase 1: daemon-provided placements (DS-149), used as-is
+    for d in devs:
+        pl = d["_pl"]
         if d["connection"] == "disconnected":
-            out[key] = ("off", "disconnected")  # app.js: disconnected -> strip
-        elif r.get("unplaced"):
-            reason = r.get("reason", "")
-            cls = "no matrix entry" if "no matrix entry" in reason else "no fit"
-            out[key] = ("off", cls)
-        else:
-            out[key] = ("on", r["col"], r["row"], r["rotation"],
-                        r["footprint"]["w"], r["footprint"]["h"])
+            out[(d["kind"], d.get("slot"))] = ("off", "disconnected")
+            continue
+        if isinstance(pl, dict) and all(isinstance(pl.get(k), int) for k in ("col", "row", "rot")):
+            w, h = ps.FOOTPRINTS[d["kind"]]
+            if pl["rot"] % 180 == 90:
+                w, h = h, w
+            out[(d["kind"], d.get("slot"))] = ("on", pl["col"], pl["row"], pl["rot"], w, h, False)
+            occupied |= ps.cells_of({"col": pl["col"], "row": pl["row"], "w": w, "h": h})
+    # phase 2: local fallback solver for the rest (old daemon, or placement == null)
+    rest = [d for d in devs
+            if (d["kind"], d.get("slot")) not in out and d["connection"] != "disconnected"]
+    order = sorted(range(len(rest)),
+                   key=lambda i: (-ps.FOOTPRINTS[rest[i]["kind"]][0] * ps.FOOTPRINTS[rest[i]["kind"]][1],
+                                  rest[i]["kind"], rest[i]["slot"] or ""))
+    for i in order:
+        d = rest[i]
+        kind, slot = d["kind"], d.get("slot")
+        key = (kind, slot)
+        cands = ps.candidates_for(MATRIX, kind, slot, orientation, connector_semantics=True)
+        if not cands:
+            out[key] = ("off", _classify_reason(d["_reason"] or f"no matrix entry for {kind}@{slot}"))
+            continue
+        valid = [c for c in cands
+                 if ps.on_base(ps.cells_of(c), cols, rows)
+                 and not (ps.cells_of(c) & occupied)]
+        if not valid:
+            out[key] = ("off", _classify_reason(d["_reason"] or "no free candidate"))
+            continue
+        best = min(valid, key=lambda c: ps.bias_key(c, cols, rows, orientation))
+        occupied |= ps.cells_of(best)
+        out[key] = ("on", best["col"], best["row"], best["rot"], best["w"], best["h"], True)
     return out, orientation, devs
 
 
@@ -305,7 +346,7 @@ def dom_map(dom: dict) -> dict:
         if m["disc"]:
             out[key] = ("off", "disconnected")
         else:
-            out[key] = ("on", m["col"], m["row"], m["rot"], m["w"], m["h"])
+            out[key] = ("on", m["col"], m["row"], m["rot"], m["w"], m["h"], m.get("loc", False))
     return out
 
 
@@ -427,7 +468,7 @@ class Runner:
             "step": step, "cmd": cmd, "ok": step_ok,
             "checks": [{"name": n, "ok": bool(o), "detail": d} for n, o, d in checks],
             "perf": perf or {},
-            "dom": {"mods": [{k: m[k] for k in ("kind", "slot", "col", "row", "rot", "w", "h")}
+            "dom": {"mods": [{k: m[k] for k in ("kind", "slot", "col", "row", "rot", "w", "h", "loc")}
                              for m in dom["mods"]],
                     "offText": dom["offText"], "rev": dom["rev"],
                     "renderCount": dom["renderCount"]},
