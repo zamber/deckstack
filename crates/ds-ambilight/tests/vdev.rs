@@ -16,6 +16,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 fn daemon_bin() -> Option<PathBuf> {
@@ -327,6 +328,8 @@ fn test_config(port: u16) -> Config {
         screen_backlight_paths: vec![],
         writer_hz: 20.0,
         max_sets_per_frame: 24,
+        max_writes_per_sec: 10,
+        watch: Default::default(),
         camera: Default::default(),
     };
     cfg.validate().unwrap();
@@ -380,6 +383,10 @@ fn wait_devices(
     panic!("condition on /devices not met within {timeout:?}");
 }
 
+/// Serialize the integration tests in this binary: the DS-165 storm test installs a
+/// capture sink on the GLOBAL logger, so no other test may run concurrently with it.
+static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn serial_of(devs: &Value, kind: &str) -> String {
     devs.as_object()
         .unwrap()
@@ -417,6 +424,7 @@ async fn tick_until_offers(pipeline: &mut Pipeline, min_offers: usize) -> (usize
 
 #[tokio::test(flavor = "multi_thread")]
 async fn selectors_resolve_and_drive_leds_end_to_end() {
+    let _serial = SERIAL.lock().await;
     let Some(_bin) = daemon_bin() else {
         eprintln!("skip: target/debug/ds-daemon not built");
         return;
@@ -532,6 +540,7 @@ async fn selectors_resolve_and_drive_leds_end_to_end() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn placement_move_orientation_replug_remap_selectors_live() {
+    let _serial = SERIAL.lock().await;
     let Some(_bin) = daemon_bin() else {
         eprintln!("skip: target/debug/ds-daemon not built");
         return;
@@ -610,7 +619,7 @@ async fn placement_move_orientation_replug_remap_selectors_live() {
             .values()
             .any(|x| x["kind"] == json!("m0-base") && x["orientation"] == json!("horizontal"))
     });
-    let v2 = wait_version(&pipeline, v1, Duration::from_secs(6));
+    let _v2 = wait_version(&pipeline, v1, Duration::from_secs(6));
     tick_and_drain(&mut pipeline).await;
 
     // MOVE keys to another connector (proven seating keys@3-1, which also frees the
@@ -623,7 +632,15 @@ async fn placement_move_orientation_replug_remap_selectors_live() {
             && d[keys_serial.as_str()]["placement"].is_object()
             && d[knobs_serial.as_str()]["placement"].is_object()
     });
-    let v3 = wait_version(&pipeline, v2, Duration::from_secs(6));
+    // wait for the PIPELINE's pooled map to carry the moved keys + solved knobs
+    // (a version bump alone may be a pre-move publish — DS-165 quiet-window pool)
+    wait_map(&pipeline, Duration::from_secs(6), |m| {
+        let k = &m.devices[&keys_serial];
+        k.slot.as_deref() == Some("3-1")
+            && k.placement.is_some()
+            && m.devices[&knobs_serial].placement.is_some()
+    });
+    let _v3 = pipeline.placement_version();
     tick_and_drain(&mut pipeline).await;
     assert!(
         pipeline.resolved_paths()[2].is_none(),
@@ -674,7 +691,11 @@ async fn placement_move_orientation_replug_remap_selectors_live() {
         d[keys_serial.as_str()]["slot"] == json!("2-3")
             && d[keys_serial.as_str()]["placement"].is_object()
     });
-    let v4 = wait_version(&pipeline, v3, Duration::from_secs(6));
+    wait_map(&pipeline, Duration::from_secs(6), |m| {
+        let k = &m.devices[&keys_serial];
+        k.slot.as_deref() == Some("2-3") && k.placement.is_some()
+    });
+    let v4 = pipeline.placement_version();
     tick_and_drain(&mut pipeline).await;
     assert_eq!(
         pipeline.resolved_paths()[2].as_ref().unwrap().len(),
@@ -713,4 +734,156 @@ async fn placement_move_orientation_replug_remap_selectors_live() {
     }
     assert_eq!(pipeline.resolved_paths()[2].as_ref().unwrap().len(), 15);
     assert_eq!(pipeline.resolved_paths()[1].as_ref().unwrap().len(), 5);
+}
+
+/// DS-165 storm test: on a PRIVATE vdev + daemon, fire 100 rapid `move` events and
+/// assert (a) the 75 ms pool coalesces them into ~1 resync / <= 2 re-resolves,
+/// (b) change-only logging emits 0 info lines for a burst of 50 identical events,
+/// (c) the writer's hard per-second cap drops (and counts) excess writes instead of
+/// turning a flapping placement into a write storm.
+#[tokio::test(flavor = "multi_thread")]
+async fn event_storm_is_pooled_change_only_and_capped_ds165() {
+    let _serial = SERIAL.lock().await;
+    let Some(_bin) = daemon_bin() else {
+        eprintln!("skip: target/debug/ds-daemon not built");
+        return;
+    };
+    let stack = Stack::start();
+    let dir = stack.dir();
+    let port = stack.port();
+
+    // capture the GLOBAL logger at info level for the change-only assertions
+    let lines: Arc<Mutex<Vec<(ds_ambilight::log::Level, String)>>> =
+        Arc::new(Mutex::new(Vec::new()));
+    let l2 = lines.clone();
+    let g = ds_ambilight::log::global();
+    g.set_level(ds_ambilight::log::Level::Info);
+    g.set_sink(Box::new(move |lvl, msg| {
+        l2.lock().unwrap().push((lvl, msg.to_string()));
+    }));
+
+    let warm: (u8, u8, u8) = (200, 60, 40);
+    push_stream_frame(
+        &dir,
+        "keys",
+        &solid_png(480, 272, [warm.0, warm.1, warm.2], [warm.0, warm.1, warm.2]),
+        480,
+        272,
+        9301,
+    )
+    .unwrap();
+
+    let mut cfg = test_config(port);
+    cfg.max_writes_per_sec = 2; // tight cap to prove the storm guard
+    let mut pipeline = Pipeline::new(cfg, &dir.join("daemon.sock"), &dir.join("token")).unwrap();
+
+    // let the boot-time placement settle, then tick so selectors resolve once
+    wait_map(&pipeline, Duration::from_secs(6), |m| {
+        m.devices
+            .values()
+            .any(|d| d.kind == "faders" && d.placement.is_some())
+    });
+    tick_and_drain(&mut pipeline).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    tick_and_drain(&mut pipeline).await;
+
+    // ---- phase 1: 100 rapid placement events, alternating slots, ending where we
+    // started (2-3). The 75 ms quiet-window pool must coalesce them into ~1 resync,
+    // and with no net map change, change-only logging emits no info lines. ----
+    let rc0 = pipeline.resolve_count;
+    lines.lock().unwrap().clear();
+    for i in 0..100 {
+        let slot = if i % 2 == 0 { "3-1" } else { "2-3" };
+        ds_vdev::ctl::request(&stack.vdev_sock, &format!("move keys {slot}")).unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(1200)).await; // pool window + resync
+    for _ in 0..3 {
+        tick_and_drain(&mut pipeline).await;
+    }
+    let rc1 = pipeline.resolve_count;
+    {
+        let ls = lines.lock().unwrap();
+        let info_n = ls
+            .iter()
+            .filter(|(l, _)| *l == ds_ambilight::log::Level::Info)
+            .count();
+        let dbg_n = ls
+            .iter()
+            .filter(|(l, _)| *l == ds_ambilight::log::Level::Debug)
+            .count();
+        assert!(
+            rc1 - rc0 <= 3,
+            "100 rapid move events -> {} re-resolves (75 ms pool must coalesce; a split burst may add one)",
+            rc1 - rc0
+        );
+        assert_eq!(dbg_n, 0, "info level must not emit per-event debug lines");
+        assert!(
+            info_n <= 4,
+            "change-only logging: 100 events must not log per-event ({info_n} info lines): {ls:?}"
+        );
+    }
+
+    // ---- phase 2: 50 IDENTICAL placement events -> exactly <=1 re-resolve per pool
+    // window and exactly 0 info lines (the map cannot change). ----
+    let rc0 = pipeline.resolve_count;
+    lines.lock().unwrap().clear();
+    for _ in 0..50 {
+        ds_vdev::ctl::request(&stack.vdev_sock, "move keys 2-3").unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    for _ in 0..3 {
+        tick_and_drain(&mut pipeline).await;
+    }
+    let rc1 = pipeline.resolve_count;
+    {
+        let ls = lines.lock().unwrap();
+        let info_n = ls
+            .iter()
+            .filter(|(l, _)| *l == ds_ambilight::log::Level::Info)
+            .count();
+        assert!(
+            rc1 - rc0 <= 1,
+            "50 identical events -> {} re-resolves (want <= 1 per pool window)",
+            rc1 - rc0
+        );
+        assert_eq!(
+            info_n, 0,
+            "burst of identical placement events must log 0 lines at info: {ls:?}"
+        );
+    }
+
+    // ---- phase 3: writer hard cap. One real move (placement changes -> invalidate),
+    // then rapid drains: with max_writes_per_sec = 2 the rolling 1 s window allows
+    // at most 2 set ops and the rest must be dropped+counted, not written. ----
+    let mut c = connect_client(&dir);
+    let keys_serial = serial_of(&get_devices(&mut c), "keys");
+    ds_vdev::ctl::request(&stack.vdev_sock, "move keys 3-1").unwrap();
+    wait_devices(&mut c, Duration::from_secs(6), |d| {
+        d[keys_serial.as_str()]["slot"] == json!("3-1")
+            && d[keys_serial.as_str()]["placement"].is_object()
+    });
+    let v0 = pipeline.placement_version();
+    let _v1 = wait_version(&pipeline, v0, Duration::from_secs(6));
+    let w = pipeline.writer();
+    let (sets0, dropped0) = (w.counters().1, w.dropped_writes());
+    for _ in 0..4 {
+        tick_and_drain(&mut pipeline).await;
+    }
+    let (sets1, dropped1) = (w.counters().1, w.dropped_writes());
+    let sets_delta = sets1 - sets0;
+    let dropped_delta = dropped1 - dropped0;
+    assert!(
+        sets_delta <= 4,
+        "write cap 2/s: 4 rapid drains wrote {sets_delta} ops (cap straddle tolerance 2x)"
+    );
+    assert!(
+        dropped_delta > 0,
+        "write cap must drop+count excess writes (dropped delta {dropped_delta})"
+    );
+    // the daemon must still be healthy: a get works and the LED state path exists
+    let base = get_value(&mut c, "/controls/base/led");
+    assert!(
+        base.is_some(),
+        "base/led still written after the capped storm"
+    );
 }

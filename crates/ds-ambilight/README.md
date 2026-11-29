@@ -67,6 +67,10 @@ the file is absent). `--once` runs a single sample tick + drain (used by tests);
   "screen_backlight_paths": ["/controls/keys/0/brightness", "/controls/dial/brightness"],
   "writer_hz": 20,
   "max_sets_per_frame": 3,
+  "max_writes_per_sec": 10,              // DS-165 hard cap: set ops per rolling second
+  "watch": {                             // DS-165 live config reload
+    "enabled": true, "poll_ms": 250, "min_interval_ms": 500
+  },
   "camera": { "device": "/dev/video0", "width": 640, "height": 480, "fps": 10 }
 }
 ```
@@ -119,9 +123,11 @@ region** (`frame`/`rect`/`mode`/`columns`/`brightness`, exactly as before — or
 
 `ambilight.json` is written by salon-ui **atomically: write a temp file in the same
 directory, fsync, then `rename(2)` over `ambilight.json`** — readers either see the old
-or the new complete document, never a torn one. The helper re-reads the file on
-`--once`/startup; a running helper picks up a changed file on restart (or you can
-signal it). Never truncate-write the file in place.
+or the new complete document, never a torn one. A running helper polls the file
+(`watch.poll_ms`) and reloads only when the content hash actually changed and at
+least `watch.min_interval_ms` passed since the last reload (DS-165) — an identical
+rewrite is a no-op, and a storm of rewrites cannot cause more than one reload per
+min-interval. Never truncate-write the file in place.
 
 `ds-ambilight --dump-config` prints the effective config (the new `assignments` schema);
 `ds-antilight --resolve` prints every selector resolved against the current live
@@ -147,6 +153,11 @@ placement (handy to debug a seating).
 - `src/selector.rs` — the selector engine: parse + resolve selectors against the live
   map (kind/slot pin, grid-x/y/distance ordering with rot-aware cells, palettes,
   duplicate-slot rejection) and map extracted colours onto the resolved paths.
+- `src/log.rs` — leveled logger (DS-165): level from `RUST_LOG` (default info), a
+  hot-path rate self-check (>100 hot lines per 60 s mutes debug/info for the next
+  60 s and emits one warning), warn/error never rate-limited.
+- `src/watch.rs` — config file watcher (DS-165): poll + content-hash no-op skip +
+  min-interval between real reloads.
 - `src/pipeline.rs` — the tick: re-resolve selectors when the placement version moved
   (+ writer invalidate), sample each target once, per-region extract + smooth +
   brightness, colour→path mapping, offer one plan.
@@ -178,7 +189,42 @@ single transaction and runs off the consumer's event loop.
     `move keys 3-1` drops the slot-pinned selector, makes knobs placeable (selector
     appears), drops faders (overlap), and a new frame colour lands on the knobs ring;
     moving back re-resolves; `replug` drops and restores the mapping via the pooled
-    resync.
+    resync;
+  - `event_storm_is_pooled_change_only_and_capped_ds165` — DS-165: 100 rapid `move`
+    events pool into <= 2 re-resolves with 0 per-event info lines; 50 identical events
+    -> <= 1 re-resolve and exactly 0 info lines; with `max_writes_per_sec = 2` the
+    writer drops+counts excess writes (never a write storm).
+  - unit: `watch` (identical rewrite is a no-op, changed content reloads once past the
+    min-interval, broken config reported once), `log` (level filtering, rate
+    self-check mutes after 100 hot lines/60 s with exactly one warning, warnings never
+    trip it), `placement::burst_resync_count` (50 events 1 ms apart -> exactly 1
+    resync; events beyond the 75 ms window -> one resync each).
+
+## Operations — storm safeguards (DS-165)
+
+After the DS-163 event-storm incident (~850 DEBUG lines/min while idle from per-event
+logging + watcher re-fires), the helper is storm-proof by construction:
+
+- **Logging**: level comes from `RUST_LOG` (default **info**; the hot path never logs
+  per-event at debug). Re-resolution is logged at info **only when the resolved target
+  set changed**, and a placement burst logs once per burst at debug (info only when the
+  map changed). Self-check: if more than **100 hot lines (debug/info) land in any 60 s
+  window**, the hot path is muted for the next 60 s and a single warning is emitted;
+  warn/error are never rate-limited. Measured idle log rate after DS-165: **0
+  lines/min** at info (startup lines only) vs ~850 lines/min before.
+- **Config watch**: identical rewrites are a content-hash no-op (tested); real changes
+  reload at most once per `watch.min_interval_ms` (default 500 ms) — never more than
+  once per content change.
+- **Writer**: unchanged values are still skipped, and a hard cap of
+  `max_writes_per_sec` (default **10**) set-ops per rolling second drops (and counts in
+  `dropped`, retried later) anything beyond — a flapping placement cannot turn into a
+  write storm.
+- **Placement pool**: device events are pooled 75 ms of quiet per burst → one
+  `/devices` resync per burst, one re-resolve per pool window (tested with 50/100-event
+  bursts).
+- **systemd**: `ds-antilight.service.example` ships `Environment=RUST_LOG=info` plus
+  `RateLimitIntervalSec=30s` / `RateLimitBurst=200` (the DS-163 storm-guard drop-ins
+  folded into packaging) as a journal-level backstop.
 
 ## CPU
 

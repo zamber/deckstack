@@ -9,6 +9,7 @@
 
 use crate::color::parse_hex;
 use crate::selector::{SelKind, Selector};
+use crate::watch::WatchCfg;
 use serde::{Deserialize, Serialize};
 
 /// Frame source: deck screen frames over `/preview/ws` (default) or a camera.
@@ -168,8 +169,20 @@ pub struct Config {
     /// Max `set` ops per drained frame, default 3 (ColourWriter max_calls).
     #[serde(default = "default_max_sets")]
     pub max_sets_per_frame: usize,
+    /// DS-165 hard cap: max state writes (set ops) per second across all drains;
+    /// beyond the cap writes are dropped (counted) and retried on later drains.
+    #[serde(default = "default_max_writes_per_sec")]
+    pub max_writes_per_sec: u32,
+    /// DS-165 config watch: reload ambilight.json only on real content change,
+    /// at most once per min_interval_ms.
+    #[serde(default)]
+    pub watch: WatchCfg,
     #[serde(default)]
     pub camera: CameraCfg,
+}
+
+fn default_max_writes_per_sec() -> u32 {
+    10
 }
 
 fn default_poll_hz() -> f64 {
@@ -260,6 +273,8 @@ impl Default for Config {
             screen_backlight_paths: default_backlight_paths(),
             writer_hz: default_writer_hz(),
             max_sets_per_frame: default_max_sets(),
+            max_writes_per_sec: default_max_writes_per_sec(),
+            watch: WatchCfg::default(),
             camera: CameraCfg::default(),
         }
     }
@@ -321,6 +336,12 @@ impl Config {
         }
         if self.max_sets_per_frame == 0 {
             return Err("max_sets_per_frame must be >= 1".into());
+        }
+        if self.max_writes_per_sec == 0 {
+            return Err("max_writes_per_sec must be >= 1".into());
+        }
+        if self.watch.enabled && self.watch.poll_ms < 20 {
+            return Err("watch.poll_ms must be >= 20".into());
         }
         for t in &self.targets {
             if !valid_frame_target(t) {

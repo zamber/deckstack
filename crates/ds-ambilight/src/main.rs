@@ -11,7 +11,10 @@
 //! bounds the run. It talks ONLY to the daemon socket + the read-only preview WS;
 //! never HID.
 
+use ds_ambilight::log;
 use ds_ambilight::{config::Config, Pipeline};
+use ds_ambilight::{log_info, log_warn};
+use ds_ambilight::{ConfigWatch, SourceKind};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -94,6 +97,8 @@ fn port_from_data_dir(dir: &Path) -> Option<u16> {
 
 #[tokio::main(flavor = "multi_thread")]
 async fn main() {
+    // DS-165: level from RUST_LOG (default info) before any log macro fires
+    log::init_from_env();
     let args = match parse_args() {
         Ok(a) => a,
         Err(e) => {
@@ -149,31 +154,35 @@ async fn main() {
     } else {
         cfg.preview_port = args.preview_port.or(cfg.preview_port);
     }
-    if cfg.source == ds_ambilight::SourceKind::ScreenFrames && cfg.preview_port.is_none() {
-        eprintln!("ds-ambilight: no preview port (--preview-port or <data-dir>/http.port) — the /preview surface must run (ds-daemon run --preview)");
+    if cfg.source == SourceKind::ScreenFrames && cfg.preview_port.is_none() {
+        log_warn!("ds-ambilight: no preview port (--preview-port or <data-dir>/http.port) — the /preview surface must run (ds-daemon run --preview)");
         std::process::exit(6);
     }
     let mut pipeline = match Pipeline::new(cfg.clone(), &args.socket, &args.token_file) {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("ds-ambilight: {e}");
+            log_warn!("ds-ambilight: {e}");
             std::process::exit(6);
         }
     };
     let writer = pipeline.writer();
     let drain = tokio::spawn(writer.clone().run_drain_loop(cfg.writer_hz));
-    eprintln!(
-        "ds-ambilight {} starting: source={:?} poll={}Hz writer={}Hz targets={:?}",
+    log_info!(
+        "ds-ambilight {} starting: source={:?} poll={}Hz writer={}Hz targets={:?} write_cap={}/s",
         ds_ambilight::version(),
         cfg.source,
         cfg.poll_hz,
         cfg.writer_hz,
-        cfg.targets
+        cfg.targets,
+        cfg.max_writes_per_sec
     );
     if args.once {
         match pipeline.tick_once().await {
-            Ok(plan) => eprintln!("ds-ambilight: tick ok, {} led offer(s)", plan.leds.len()),
-            Err(e) => eprintln!("ds-ambilight: tick error: {e}"),
+            Ok(plan) => log_info!(
+                "ds-ambilight: tick ok, {} led offer(s)",
+                plan.leds.len() + plan.backlights.len()
+            ),
+            Err(e) => log_warn!("ds-ambilight: tick error: {e}"),
         }
         // give the drain task a moment, then drain synchronously once more
         tokio::time::sleep(Duration::from_millis(150)).await;
@@ -182,20 +191,20 @@ async fn main() {
             .await
             .unwrap_or_else(|_| Err("drain panicked".to_string()));
         match &n {
-            Ok(k) => eprintln!("ds-ambilight: drained {k} set op(s)"),
-            Err(e) => eprintln!("ds-ambilight: drain error: {e}"),
+            Ok(k) => log_info!("ds-ambilight: drained {k} set op(s)"),
+            Err(e) => log_warn!("ds-ambilight: drain error: {e}"),
         }
         drain.abort();
         return;
     }
-    let run = pipeline.run();
-    match args.duration {
-        Some(secs) => {
-            let _ = tokio::time::timeout(Duration::from_secs_f64(secs), run).await;
-        }
-        None => {
-            let _ = run.await;
-        }
-    }
+    // DS-165: watch the config file — reload only on a real content change, at most
+    // once per watch.min_interval_ms (identical rewrites are a content-hash no-op)
+    let watch = if cfg.watch.enabled {
+        Some(ConfigWatch::new(args.config.clone(), &cfg.watch))
+    } else {
+        None
+    };
+    let run = pipeline.run(watch, args.duration.map(Duration::from_secs_f64));
+    let _ = run.await;
     drain.abort();
 }

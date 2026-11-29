@@ -10,10 +10,11 @@
 
 use crate::color::{hex, Rgb};
 use crate::config::{is_backlight_path, is_led_path};
+use crate::{log_debug, log_warn};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// One drained frame: the LED offers plus the screen-backlight values.
 #[derive(Debug, Clone)]
@@ -42,10 +43,16 @@ struct WriterInner {
     min_screen_brightness: u8,
     backlight_paths: Vec<String>,
     max_sets_per_frame: usize,
+    /// DS-165 hard cap: at most `max_writes_per_sec` state writes per rolling second.
+    max_writes_per_sec: usize,
+    /// Timestamps of writes in the current rolling 1 s window.
+    write_times: VecDeque<Instant>,
     /// Counters for logs/tests.
     frames: u64,
     sets: u64,
     skipped: u64,
+    /// Writes dropped by the per-second cap (DS-165 storm guard).
+    dropped: u64,
 }
 
 /// The LED value written to an led path (`schemas/state.json` `ledControl.led`).
@@ -94,6 +101,7 @@ fn value_changed(prev: &Value, new: &Value, threshold: u8) -> bool {
 
 impl LedWriter {
     /// Wrap an already-connected, authenticated control-plane client.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         client: ds_client::Client,
         change_threshold: u8,
@@ -101,6 +109,7 @@ impl LedWriter {
         min_screen_brightness: u8,
         backlight_paths: Vec<String>,
         max_sets_per_frame: usize,
+        max_writes_per_sec: u32,
     ) -> Self {
         Self {
             inner: Arc::new(Mutex::new(WriterInner {
@@ -112,11 +121,33 @@ impl LedWriter {
                 min_screen_brightness,
                 backlight_paths,
                 max_sets_per_frame,
+                max_writes_per_sec: max_writes_per_sec.max(1) as usize,
+                write_times: VecDeque::new(),
                 frames: 0,
                 sets: 0,
                 skipped: 0,
+                dropped: 0,
             })),
         }
+    }
+
+    /// Update tunables after a config reload (DS-165).
+    pub fn update_params(
+        &self,
+        change_threshold: u8,
+        min_led_brightness: u8,
+        min_screen_brightness: u8,
+        backlight_paths: Vec<String>,
+        max_sets_per_frame: usize,
+        max_writes_per_sec: u32,
+    ) {
+        let mut i = self.inner.lock().unwrap();
+        i.change_threshold = change_threshold;
+        i.min_led_brightness = min_led_brightness;
+        i.min_screen_brightness = min_screen_brightness;
+        i.backlight_paths = backlight_paths;
+        i.max_sets_per_frame = max_sets_per_frame.max(1);
+        i.max_writes_per_sec = max_writes_per_sec.max(1) as usize;
     }
 
     /// Store the newest plan, replacing any undrained one (latest-wins).
@@ -157,6 +188,15 @@ impl LedWriter {
         }
         let mut ops: Vec<Value> = Vec::new();
         let mut remaining: Vec<(String, Value)> = Vec::new();
+        // DS-165: prune the rolling 1 s write window once per drain
+        let now = Instant::now();
+        while inner
+            .write_times
+            .front()
+            .is_some_and(|t| now.duration_since(*t) >= Duration::from_secs(1))
+        {
+            inner.write_times.pop_front();
+        }
         for (path, value) in todo {
             // deck_backlight.changed: skip when every channel moved less than the
             // threshold (exact compare for the numeric backlight paths)
@@ -166,6 +206,19 @@ impl LedWriter {
             };
             if !changed {
                 inner.skipped += 1;
+                continue;
+            }
+            // DS-165 hard cap: at most max_writes_per_sec writes per rolling second;
+            // dropped writes are counted and NOT marked as written, so a later drain
+            // retries them (a flapping placement cannot turn into a write storm)
+            if inner.write_times.len() + ops.len() >= inner.max_writes_per_sec {
+                inner.dropped += 1;
+                log_debug!(
+                    "ds-ambilight: write cap {} /s reached, dropping set {} (dropped={})",
+                    inner.max_writes_per_sec,
+                    path,
+                    inner.dropped
+                );
                 continue;
             }
             if ops.len() >= inner.max_sets_per_frame {
@@ -197,14 +250,29 @@ impl LedWriter {
             return Ok(0);
         }
         // one transaction per drained frame
-        let resp = inner
-            .client
-            .set(json!(ops), None)
-            .map_err(|e| format!("set failed: {e}"))?;
+        let resp = match inner.client.set(json!(ops), None) {
+            Ok(r) => r,
+            Err(e) => {
+                log_warn!("ds-ambilight: set failed: {e}");
+                return Err(format!("set failed: {e}"));
+            }
+        };
         if resp.get("ok") != Some(&Value::Bool(true)) {
+            log_warn!("ds-ambilight: set not ok: {resp}");
             return Err(format!("set not ok: {resp}"));
         }
         inner.sets += ops.len() as u64;
+        let now = Instant::now();
+        for _ in 0..ops.len() {
+            inner.write_times.push_back(now);
+        }
+        log_debug!(
+            "ds-ambilight: drained {} op(s), skipped {}, dropped {} (cap {} /s)",
+            ops.len(),
+            inner.skipped,
+            inner.dropped,
+            inner.max_writes_per_sec
+        );
         Ok(ops.len())
     }
 
@@ -213,10 +281,15 @@ impl LedWriter {
         self.inner.lock().unwrap().last.clear();
     }
 
-    /// Counters `(frames, sets, skipped)` for logs/tests.
-    pub fn counters(&self) -> (u64, u64, u64) {
+    /// Counters `(frames, sets, skipped, dropped)` for logs/tests.
+    pub fn counters(&self) -> (u64, u64, u64, u64) {
         let i = self.inner.lock().unwrap();
-        (i.frames, i.sets, i.skipped)
+        (i.frames, i.sets, i.skipped, i.dropped)
+    }
+
+    /// Writes dropped by the per-second cap so far (DS-165).
+    pub fn dropped_writes(&self) -> u64 {
+        self.inner.lock().unwrap().dropped
     }
 
     /// The drain loop: every `1/writer_hz` seconds, drain the slot. Runs until the

@@ -12,10 +12,12 @@ use crate::config::{
 use crate::placement::{PlacementClient, PlacementMap};
 use crate::selector::{assign_colors, resolve, Target};
 use crate::source::{Camera, ScreenFrames};
+use crate::watch::ConfigWatch;
 use crate::writer::{FramePlan, LedWriter};
+use crate::{log_debug, log_info, log_warn};
 use std::collections::HashMap;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// One frame source, either kind.
 enum Source {
@@ -38,6 +40,12 @@ pub struct Pipeline {
     placement_version: u64,
     /// Resolved control paths per assignment (`None` = unresolved: no writes).
     resolved: Vec<Option<Vec<Target>>>,
+    /// Signature of the resolved set at last log time (change-only logging, DS-165).
+    last_resolved_sig: Vec<Option<Vec<String>>>,
+    /// How many times selectors were re-resolved (tests: burst → exactly 1).
+    pub resolve_count: u64,
+    /// Last logged error (change-only logging, DS-165).
+    last_logged_error: Option<String>,
     /// Ticks completed (stats/logs).
     pub ticks: u64,
     /// Last error (kept, not fatal — the python loop logs and continues).
@@ -64,6 +72,7 @@ impl Pipeline {
             cfg.min_screen_brightness,
             cfg.screen_backlight_paths.clone(),
             cfg.max_sets_per_frame,
+            cfg.max_writes_per_sec,
         );
         let source = match cfg.source {
             SourceKind::ScreenFrames => {
@@ -90,11 +99,39 @@ impl Pipeline {
             placement,
             placement_version: version,
             resolved: Vec::new(),
+            last_resolved_sig: Vec::new(),
+            resolve_count: 0,
+            last_logged_error: None,
             ticks: 0,
             last_error: None,
         };
         p.resolve_all(&map);
         Ok(p)
+    }
+
+    /// Reload the config at runtime (DS-165 config watch): validate, swap, rebuild
+    /// smoothers, re-resolve selectors against the current placement, update the
+    /// writer's tunables (incl. the write cap).
+    pub fn reload_config(&mut self, cfg: Config) -> Result<(), String> {
+        cfg.validate()?;
+        self.smoothers = cfg
+            .assignments
+            .iter()
+            .map(|_| Smoother::new(cfg.smoothing_alpha, cfg.jump_threshold))
+            .collect();
+        self.writer.update_params(
+            cfg.change_threshold,
+            cfg.min_led_brightness,
+            cfg.min_screen_brightness,
+            cfg.screen_backlight_paths.clone(),
+            cfg.max_sets_per_frame,
+            cfg.max_writes_per_sec,
+        );
+        self.cfg = cfg;
+        let (_, map) = self.placement.current();
+        self.resolve_all(&map);
+        self.writer.invalidate(); // config changed: force rewrites
+        Ok(())
     }
 
     /// The writer handle (to spawn the drain loop or drain manually in tests).
@@ -129,13 +166,49 @@ impl Pipeline {
     }
 
     /// Re-resolve every selector against `map`; concrete-path assignments pass through.
-    fn resolve_all(&mut self, map: &PlacementMap) {
-        self.resolved = self
+    /// DS-165 change-only logging: info only when an assignment's resolved target set
+    /// actually changed; one debug line per re-resolution pass.
+    /// Returns true when the resolved target set actually changed (DS-165: callers
+    /// invalidate/rewrite only then, so a version bump without a change is free).
+    fn resolve_all(&mut self, map: &PlacementMap) -> bool {
+        self.resolve_count += 1;
+        let new: Vec<Option<Vec<Target>>> = self
             .cfg
             .assignments
             .iter()
             .map(|r| resolve_assignment(r, map))
             .collect();
+        let sig: Vec<Option<Vec<String>>> = new
+            .iter()
+            .map(|r| {
+                r.as_ref()
+                    .map(|ts| ts.iter().map(|t| t.path.clone()).collect())
+            })
+            .collect();
+        for (i, (old, new_s)) in self.last_resolved_sig.iter().zip(sig.iter()).enumerate() {
+            if old != new_s {
+                match new_s {
+                    Some(paths) => log_info!(
+                        "ds-ambilight: assignment {i} re-resolved -> {} target path(s) (placement v{})",
+                        paths.len(),
+                        self.placement_version
+                    ),
+                    None => log_info!(
+                        "ds-ambilight: assignment {i} selector now UNRESOLVED (placement v{})",
+                        self.placement_version
+                    ),
+                }
+            }
+        }
+        log_debug!(
+            "ds-antilight: placement v{}: re-resolved {} assignment(s)",
+            self.placement_version,
+            new.len()
+        );
+        let changed = self.last_resolved_sig != sig;
+        self.last_resolved_sig = sig;
+        self.resolved = new;
+        changed
     }
 
     /// Effective source region of an assignment (the selector's `source_region`
@@ -170,9 +243,12 @@ impl Pipeline {
         // DS-159: placement events (pooled upstream) → re-resolve + force rewrites
         let (version, map) = self.placement.current();
         if version != self.placement_version {
-            self.resolve_all(&map);
+            // DS-165: re-resolve on a new placement version, but only force the
+            // writer to re-send when the resolved targets actually changed
+            if self.resolve_all(&map) {
+                self.writer.invalidate();
+            }
             self.placement_version = version;
-            self.writer.invalidate();
         }
         self.frames.clear();
         let targets: Vec<String> = self
@@ -189,7 +265,12 @@ impl Pipeline {
                     self.frames.insert(t, f);
                 }
                 None => {
-                    self.last_error = Some(format!("no frame for target {t}"));
+                    let e = format!("no frame for target {t}");
+                    if self.last_logged_error.as_deref() != Some(e.as_str()) {
+                        log_warn!("ds-antilight: {e}");
+                        self.last_logged_error = Some(e.clone());
+                    }
+                    self.last_error = Some(e);
                 }
             }
         }
@@ -219,7 +300,7 @@ impl Pipeline {
             }
             // resolve targets for this assignment (concrete paths or live selector)
             let Some(Some(targets)) = self.resolved.get(i) else {
-                // unresolved: logged, no writes for this assignment
+                // unresolved: logged at resolve time (change-only), no writes
                 continue;
             };
             let palette = region.selector.as_ref().and_then(|s| s.palette.as_ref());
@@ -227,7 +308,12 @@ impl Pipeline {
             let pairs = match assign_colors(&paths, &smoothed, &palette.cloned()) {
                 Ok(p) => p,
                 Err(e) => {
-                    self.last_error = Some(format!("assignment {i}: {e}"));
+                    let err = format!("assignment {i}: {e}");
+                    if self.last_logged_error.as_deref() != Some(err.as_str()) {
+                        log_warn!("ds-antilight: {err}");
+                        self.last_logged_error = Some(err.clone());
+                    }
+                    self.last_error = Some(err);
                     continue;
                 }
             };
@@ -253,13 +339,45 @@ impl Pipeline {
         Ok(plan)
     }
 
-    /// The run loop: tick at `poll_hz` forever (or until the runtime stops). The
-    /// writer's drain task must be spawned separately (`writer().run_drain_loop`).
-    pub async fn run(mut self) -> Result<(), String> {
+    /// The run loop: tick at `poll_hz` until `duration` elapses (or forever when
+    /// `None`). When `watch` is given, the config file is polled each iteration and
+    /// reloaded only on a real content change past the min-interval (DS-165).
+    /// The writer's drain task must be spawned separately (`writer().run_drain_loop`).
+    pub async fn run(
+        mut self,
+        watch: Option<ConfigWatch>,
+        duration: Option<Duration>,
+    ) -> Result<(), String> {
         let period = Duration::from_secs_f64(1.0 / self.cfg.poll_hz.max(0.1));
         let mut interval = tokio::time::interval(period);
+        let start = Instant::now();
+        let mut watch = watch;
         loop {
             interval.tick().await;
+            if let Some(d) = duration {
+                if start.elapsed() >= d {
+                    return Ok(());
+                }
+            }
+            if let Some(w) = watch.as_mut() {
+                if let Some(res) = w.poll() {
+                    match res {
+                        Ok(cfg) => {
+                            log_info!(
+                                "ds-antilight: config reloaded from {} ({} assignment(s))",
+                                w.path().display(),
+                                cfg.assignments.len()
+                            );
+                            if let Err(e) = self.reload_config(cfg) {
+                                log_warn!("ds-antilight: config reload rejected, keeping old: {e}");
+                            }
+                        }
+                        Err(e) => {
+                            log_warn!("ds-antilight: config reload failed, keeping old: {e}")
+                        }
+                    }
+                }
+            }
             match self.tick_once().await {
                 Ok(_) => self.last_error = None,
                 Err(e) => self.last_error = Some(e),
@@ -272,13 +390,9 @@ impl Pipeline {
 /// a selector resolves against the live placement map. Errors → `None` (unresolved).
 fn resolve_assignment(r: &Region, map: &PlacementMap) -> Option<Vec<Target>> {
     match &r.selector {
-        Some(sel) => match resolve(sel, map) {
-            Ok(ts) => Some(ts),
-            Err(e) => {
-                eprintln!("ds-ambilight: assignment selector unresolved: {e}");
-                None
-            }
-        },
+        // unresolved selectors -> None; logged change-only by resolve_all's
+        // signature comparison
+        Some(sel) => resolve(sel, map).ok(),
         None => {
             // concrete legacy paths: order as given
             let kind = r

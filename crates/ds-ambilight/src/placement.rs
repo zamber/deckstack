@@ -12,13 +12,14 @@
 //! changes slot, an orientation event transposes the grid deck-wide, a replug drops
 //! the serial to `disconnected` and the reconnecting one takes the cell.
 
+use crate::{log_debug, log_info};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, RwLock};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// The daemon-solved placement of one module (`/devices/<serial>.placement`).
 #[derive(Debug, Clone, PartialEq)]
@@ -130,8 +131,30 @@ pub struct PlacementClient {
     handles: Vec<JoinHandle<()>>,
 }
 
-/// Debounce window: pool device events for this long before one `/devices` resync.
+/// Debounce window: pool device events for this long of QUIET before one `/devices`
+/// resync (consumers.md §3 / DS-128 debounce 0.075 s).
 pub const POOL_WINDOW: Duration = Duration::from_millis(75);
+
+/// Pure burst accounting for tests: how many resyncs does a burst of events at the
+/// given offsets produce under quiet-window pooling? Events closer together than
+/// `window` belong to the same burst; each burst closes `window` after its last
+/// event → exactly one resync per burst.
+pub fn burst_resync_count(window: Duration, event_offsets: &[Duration]) -> u64 {
+    let mut resyncs = 0u64;
+    let mut last: Option<Duration> = None;
+    for &t in event_offsets {
+        if let Some(l) = last {
+            if t.saturating_sub(l) >= window {
+                resyncs += 1; // quiet window elapsed between events: burst closed
+            }
+        }
+        last = Some(t);
+    }
+    if last.is_some() {
+        resyncs += 1; // the final burst closes after the window
+    }
+    resyncs
+}
 
 fn connect(socket: &Path, token_file: &Path) -> Result<ds_client::Client, String> {
     let mut c = ds_client::Client::connect(socket).map_err(|e| e.to_string())?;
@@ -182,7 +205,7 @@ impl PlacementClient {
         let w_token = token_file.to_path_buf();
         let w_stop = stop.clone();
         let watcher = std::thread::Builder::new()
-            .name("ds-antilight-placement-watch".into())
+            .name("ds-ambilight-placement-watch".into())
             .spawn(move || watcher_loop(&w_socket, &w_token, tx, ready_tx, w_stop))
             .map_err(|e| e.to_string())?;
 
@@ -297,6 +320,26 @@ fn pooler_loop(
             }
         }
     }
+    /// Publish a resynced map: one debug line per burst; the version bumps and info is
+    /// logged ONLY when the map actually changed (DS-165: a resync that observes no
+    /// change is free — no version bump, no re-resolve, no log at info).
+    fn publish(shared: &Shared, map: PlacementMap) {
+        let mut old = shared.map.write().unwrap();
+        if *old == map {
+            log_debug!("ds-antilight: placement pool applied burst -> unchanged");
+            return;
+        }
+        let v = shared.version.load(Ordering::Acquire) + 1;
+        log_info!(
+            "ds-ambilight: placement changed (v{}): {} device(s)",
+            v,
+            map.devices.len()
+        );
+        *old = map;
+        drop(old);
+        shared.version.store(v, Ordering::Release);
+        log_debug!("ds-antilight: placement pool applied burst -> v{}", v);
+    }
     loop {
         if stop.load(Ordering::Acquire) {
             return;
@@ -307,33 +350,23 @@ fn pooler_loop(
             return; // watcher gone for good
         }
         if let Some(map) = resync(socket, token_file, &mut client) {
-            *shared.map.write().unwrap() = map;
-            shared.version.fetch_add(1, Ordering::AcqRel);
+            publish(&shared, map);
         }
-        // now block for event bursts
+        // block for event bursts: every event restarts the quiet window, so a burst
+        // of N rapid events produces exactly ONE resync after POOL_WINDOW of quiet
         loop {
             if stop.load(Ordering::Acquire) {
                 return;
             }
-            if rx.recv().is_err() {
-                break; // watcher connection dropped -> wait for re-subscribe
-            }
-            let deadline = Instant::now() + POOL_WINDOW;
-            loop {
-                let now = Instant::now();
-                if now >= deadline {
-                    break;
+            match rx.recv_timeout(POOL_WINDOW) {
+                Ok(_) => continue, // event within the quiet window: same burst
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    // 75 ms of quiet: the burst is over — one resync per burst
+                    if let Some(map) = resync(socket, token_file, &mut client) {
+                        publish(&shared, map);
+                    }
                 }
-                match rx.recv_timeout(deadline - now) {
-                    Ok(_) => continue, // burst continues
-                    Err(mpsc::RecvTimeoutError::Timeout) => break,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
-                }
-            }
-            // one /devices resync per burst (consumers.md §3)
-            if let Some(map) = resync(socket, token_file, &mut client) {
-                *shared.map.write().unwrap() = map;
-                shared.version.fetch_add(1, Ordering::AcqRel);
+                Err(mpsc::RecvTimeoutError::Disconnected) => break, // watcher gone
             }
         }
     }
@@ -392,5 +425,17 @@ mod tests {
     #[test]
     fn pool_window_is_the_contract_75ms() {
         assert_eq!(POOL_WINDOW, Duration::from_millis(75));
+    }
+
+    #[test]
+    fn burst_of_50_identical_events_produces_exactly_one_resync() {
+        // 50 events 1 ms apart (well inside the 75 ms quiet window) → 1 resync
+        let events: Vec<Duration> = (0..50).map(Duration::from_millis).collect();
+        assert_eq!(burst_resync_count(POOL_WINDOW, &events), 1);
+        // events spaced beyond the window form separate bursts → one resync each
+        let events: Vec<Duration> = (0..5).map(|i| Duration::from_millis(i * 100)).collect();
+        assert_eq!(burst_resync_count(POOL_WINDOW, &events), 5);
+        // empty burst → no resync
+        assert_eq!(burst_resync_count(POOL_WINDOW, &[]), 0);
     }
 }

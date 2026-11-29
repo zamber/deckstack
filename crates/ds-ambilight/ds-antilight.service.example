@@ -1,0 +1,47 @@
+# Example systemd USER unit for ds-antilight (the ds-ambilight ambilight helper,
+# DS-151/DS-159/DS-165). The service name keeps the historical "antilight" spelling.
+# Install:
+#   cargo install --path crates/ds-ambilight --locked   # or: cargo build --release && cp target/release/ds-ambilight ~/.local/bin/
+#   mkdir -p ~/.config/systemd/user ~/.config/deckstack
+#   cp crates/ds-ambilight/ds-antilight.service.example ~/.config/systemd/user/ds-antilight.service
+#   write ~/.config/deckstack/ambilight.json            # see README config schema (all fields optional)
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now ds-antilight.service
+#
+# Logs:   journalctl --user -u ds-antilight -f
+# Level:  RUST_LOG below (default info). DS-165 storm safeguards are built in
+#         (change-only logging, log-rate self-limit, config-watch min-interval,
+#         per-second write cap) — the RateLimit lines below are the systemd
+#         backstop from the DS-163 storm-guard drop-ins, folded into packaging.
+
+[Unit]
+Description=ds-antilight — deckstack ambilight helper (frames -> LED/backlight state via the daemon socket, no HID)
+Documentation=https://deckstack.dev/contracts/consumers
+After=deckstack.service
+# Do not hard-require the daemon unit: the helper reconnects with backoff on its own.
+Wants=deckstack.service
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/ds-ambilight --config %h/.config/deckstack/ambilight.json
+# DS-165: never debug in production; systemd rate-limits the journal as a backstop
+# (the process additionally self-limits: >100 hot log lines per 60 s mutes the hot
+# path for the next 60 s, and the writer caps state writes at max_writes_per_sec/s).
+Environment=RUST_LOG=info
+RateLimitIntervalSec=30s
+RateLimitBurst=200
+Restart=on-failure
+RestartSec=2s
+StartLimitIntervalSec=60
+StartLimitBurst=10
+# A peer process: only the daemon's Unix sockets + the read-only preview WS, never
+# HID. The camera (/dev/video*) is only used with source=camera and is released on
+# shutdown; do not grant extra device groups here.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=%h/.config/deckstack %t/deckstack
+ProtectHome=read-only
+
+[Install]
+WantedBy=default.target

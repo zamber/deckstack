@@ -22,10 +22,12 @@
 
 pub mod color;
 pub mod config;
+pub mod log;
 pub mod pipeline;
 pub mod placement;
 pub mod selector;
 pub mod source;
+pub mod watch;
 pub mod writer;
 pub mod ws;
 
@@ -41,3 +43,4 @@ pub const CRATE_NAME: &str = "ds-ambilight";
 pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
+pub use watch::{ConfigWatch, WatchCfg};
