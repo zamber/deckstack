@@ -326,3 +326,31 @@ python tests/conformance/microapps/run.py           # DS-099: help content + mic
 python tests/conformance/run.py -k onboarding        # same suite inside the big harness
 python tests/conformance/run.py -k microapps         # the authoring suite inside the harness
 ```
+
+## 9. SAFEGUARDS — event storms (DS-163..166, mandatory)
+
+Hard rules from the 2026-11-29 15:27–15:32 incident (salon rewrote `ambilight.json`
+~2/s → ds-antilight watcher re-fired → DEBUG flood ~850 lines/min → journald storm,
+load 5.4, kwin/libinput/steam/discord starved; 2nd occurrence). These apply to every
+agent and every service, including your own code:
+
+- **(a) No unguarded writes in event handlers.** Never write a config/state file inside
+  an event handler without content-hash change detection (sha256-compare, skip identical
+  writes) **and** a min-interval debounce (coalesce to the latest, write ≤ 1/N s).
+- **(b) Log per-event at DEBUG max, and only on actual changes.** Production units run
+  `RUST_LOG=info` with systemd `RateLimit*` (see the `10-stormguard.conf` drop-ins —
+  never remove them; fold them into packaging). A loop that logs per iteration is a
+  storm by itself.
+- **(c) No watcher feedback loops.** A watcher's write must never re-trigger the
+  watcher — fixed-point check: if you watch a file, you must not write it (or hash-gate
+  your own writes so identical content produces no fs event that re-fires you).
+- **(d) Daemon: republish derived events only on change.** Derived events (placement,
+  orientation, rescan diffs) are published only when the derived value actually changed
+  (plus at most a slow liveness republish); rescan-triggered reconnects are flap-damped
+  (DS-163).
+- **(e) Every loop gets a stormguard metric.** If you add a loop (poll, watcher,
+  rescan, writer), add a rate/drop counter to `/telemetry` (or the app equivalent) so
+  `tools/stormguard.py` (DS-166) can detect a spike and alert on
+  `deck/system/storm-detected`. **Never restart anything during a storm** — stop the
+  writer side first, and only after rates are flat for 5 min consider any restart; never
+  restart the daemon mid-storm.
