@@ -1,0 +1,30 @@
+[package]
+name = "ds-ambilight"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+rust-version = "1.85"
+description = "DS-151: ambilight/backlight helper — consumes deck screen frames (or a camera) and drives LED/backlight state paths over the ds-daemon socket. Never touches HID."
+
+[dependencies]
+ds-client = { path = "../ds-client", version = "0.1.0" }
+ds-ipc = { path = "../ds-ipc", version = "0.1.0" }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "process", "time", "io-util", "sync", "signal"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lib]
+name = "ds_ambilight"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ds-ambilight"
+path = "src/main.rs"
+
+# Inherit the workspace lint config from the root Cargo.toml.
+[lints]
+workspace = true

@@ -1,0 +1,166 @@
+//! `ds-ambilight` binary — the DS-151 ambilight/backlight helper process.
+//!
+//! Usage:
+//!   ds-ambilight [--socket PATH] [--preview-port N] [--token-file PATH]
+//!                [--config PATH] [--once] [--duration SECS] [--dump-config]
+//!
+//! Defaults: socket = the daemon socket next to the data dir
+//! (`$XDG_RUNTIME_DIR/deckstack/daemon.sock`), preview port = `<data-dir>/http.port`,
+//! token file = `<data-dir>/token`, config = `<data-dir>/ambilight.json` (defaults
+//! when absent). `--once` runs a single tick + drain (used by tests); `--duration`
+//! bounds the run. It talks ONLY to the daemon socket + the read-only preview WS;
+//! never HID.
+
+use ds_ambilight::{config::Config, Pipeline};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+fn usage() -> String {
+    format!(
+        "ds-ambilight {} — ambilight/backlight helper (DS-151): screen frames/camera -> LED state via the daemon socket (no HID)\n\
+         USAGE:\n  ds-ambilight [--socket PATH] [--preview-port N] [--token-file PATH] [--config PATH] [--once] [--duration SECS] [--dump-config]\n\
+         DEFAULTS: socket $XDG_RUNTIME_DIR/deckstack/daemon.sock, port <data-dir>/http.port, token <data-dir>/token, config <data-dir>/ambilight.json",
+        ds_ambilight::version()
+    )
+}
+
+struct Args {
+    socket: PathBuf,
+    token_file: PathBuf,
+    config: PathBuf,
+    preview_port: Option<u16>,
+    once: bool,
+    duration: Option<f64>,
+    dump_config: bool,
+}
+
+fn parse_args() -> Result<Args, String> {
+    let mut socket: Option<PathBuf> = None;
+    let mut token_file: Option<PathBuf> = None;
+    let mut config: Option<PathBuf> = None;
+    let mut preview_port: Option<u16> = None;
+    let mut once = false;
+    let mut duration = None;
+    let mut dump_config = false;
+    let mut it = std::env::args().skip(1);
+    while let Some(a) = it.next() {
+        let mut take = |name: &str| -> Result<String, String> {
+            it.next().ok_or_else(|| format!("{name} needs a value"))
+        };
+        match a.as_str() {
+            "--socket" => socket = Some(PathBuf::from(take("--socket")?)),
+            "--token-file" => token_file = Some(PathBuf::from(take("--token-file")?)),
+            "--config" => config = Some(PathBuf::from(take("--config")?)),
+            "--preview-port" => {
+                preview_port = Some(take("--preview-port")?.parse().map_err(|_| "bad port")?)
+            }
+            "--once" => once = true,
+            "--duration" => {
+                duration = Some(take("--duration")?.parse().map_err(|_| "bad seconds")?)
+            }
+            "--dump-config" => dump_config = true,
+            "-h" | "--help" => return Err(usage()),
+            other => return Err(format!("unknown argument {other:?}\n{}", usage())),
+        }
+    }
+    let socket = socket.unwrap_or_else(ds_ipc::paths::default_socket_path);
+    let dir = socket
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+    Ok(Args {
+        token_file: token_file.unwrap_or_else(|| dir.join("token")),
+        config: config.unwrap_or_else(|| dir.join("ambilight.json")),
+        socket,
+        preview_port,
+        once,
+        duration,
+        dump_config,
+    })
+}
+
+/// The preview port from `<data-dir>/http.port` (the surface publishes it there).
+fn port_from_data_dir(dir: &Path) -> Option<u16> {
+    std::fs::read_to_string(dir.join("http.port"))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+#[tokio::main(flavor = "multi_thread")]
+async fn main() {
+    let args = match parse_args() {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(2);
+        }
+    };
+    let mut cfg = match Config::load(&args.config) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("ds-ambilight: {e}");
+            std::process::exit(1);
+        }
+    };
+    if args.dump_config {
+        println!("{}", serde_json::to_string_pretty(&cfg).unwrap());
+        return;
+    }
+    if cfg.preview_port.is_none() {
+        let dir = args.socket.parent().unwrap_or(Path::new("."));
+        cfg.preview_port = args.preview_port.or_else(|| port_from_data_dir(dir));
+    } else {
+        cfg.preview_port = args.preview_port.or(cfg.preview_port);
+    }
+    if cfg.source == ds_ambilight::SourceKind::ScreenFrames && cfg.preview_port.is_none() {
+        eprintln!("ds-ambilight: no preview port (--preview-port or <data-dir>/http.port) — the /preview surface must run (ds-daemon run --preview)");
+        std::process::exit(6);
+    }
+    let mut pipeline = match Pipeline::new(cfg.clone(), &args.socket, &args.token_file) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("ds-ambilight: {e}");
+            std::process::exit(6);
+        }
+    };
+    let writer = pipeline.writer();
+    let drain = tokio::spawn(writer.clone().run_drain_loop(cfg.writer_hz));
+    eprintln!(
+        "ds-ambilight {} starting: source={:?} poll={}Hz writer={}Hz targets={:?}",
+        ds_ambilight::version(),
+        cfg.source,
+        cfg.poll_hz,
+        cfg.writer_hz,
+        cfg.targets
+    );
+    if args.once {
+        match pipeline.tick_once().await {
+            Ok(plan) => eprintln!("ds-ambilight: tick ok, {} led offer(s)", plan.leds.len()),
+            Err(e) => eprintln!("ds-ambilight: tick error: {e}"),
+        }
+        // give the drain task a moment, then drain synchronously once more
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let w = pipeline.writer();
+        let n = tokio::task::spawn_blocking(move || w.drain_once())
+            .await
+            .unwrap_or_else(|_| Err("drain panicked".to_string()));
+        match &n {
+            Ok(k) => eprintln!("ds-ambilight: drained {k} set op(s)"),
+            Err(e) => eprintln!("ds-ambilight: drain error: {e}"),
+        }
+        drain.abort();
+        return;
+    }
+    let run = pipeline.run();
+    match args.duration {
+        Some(secs) => {
+            let _ = tokio::time::timeout(Duration::from_secs_f64(secs), run).await;
+        }
+        None => {
+            let _ = run.await;
+        }
+    }
+    drain.abort();
+}
