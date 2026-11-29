@@ -42,3 +42,18 @@ and subscribe to `deck/control/keys.0/down` bindings that call it — no special
 
 No import of `~/.config/hubdeck` (`docs/70-porting-notes.md`), no HueMux-protocol
 compatibility layer beyond what the HTTP API needs, no scenes shipped.
+
+## Deck consumers (DS-152)
+
+Anything that renders or reacts to the deck — a UI, an ambilight helper, a renderer, an agent
+— is a **peer consumer** of the daemon, not a plugin and not part of the daemon: it connects
+over the Unix socket (or the opt-in read-only loopback `/preview` surface), subscribes to
+topic/state prefixes, and writes commands as ordinary state `set`s. The normative how-to —
+connecting + token, the subscribe-to-prefixes rule (never a bare `*`), consuming the solved
+placement (`/devices[].placement` + `deck/device/<serial>/placement`, DS-149) instead of
+re-implementing a solver, rotation semantics (`rot` CCW-positive, SVG `rotate(-rot)`, raw
+unrotated screen frames with consumer-side rotation), reconnect pooling (~75 ms debounce,
+resync `/devices` on bursts, new serial takes over the same connector cell; working example
+`repos/salon-deck-ports/salon-002-ds112-port`, DS-128), and LED/backlight as state paths
+with `deck/control/<c>/{led,backlight}` events (DS-144; base rim = one zone, DS-147) — is
+**`docs/contracts/consumers.md`**, including a minimal end-to-end Python consumer.
