@@ -17,7 +17,6 @@ use std::time::Duration;
 use ds_device::handshake::HandshakeConfig;
 use ds_device::hotplug;
 use ds_device::slot::{DeviceKey, Slot, BASE_MCU_SLOT};
-use ds_device::transport::Transport;
 use ds_device::vtransport::virtual_module_id;
 use ds_device::DeviceUri;
 use ds_protocol::{ModuleKind, Orientation};
