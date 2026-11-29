@@ -535,8 +535,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(ev.subject(), "deck/control/faders.4/led");
-        let ev = control_aspect_event("/controls/rollers/1/led", &json!({"color": "#ff00ff"}))
-            .unwrap();
+        let ev =
+            control_aspect_event("/controls/rollers/1/led", &json!({"color": "#ff00ff"})).unwrap();
         assert_eq!(ev.subject(), "deck/control/rollers.1/led");
         // backlight (screen brightness) paths
         let ev = control_aspect_event("/controls/keys/3/brightness", &json!(42)).unwrap();
@@ -554,7 +554,7 @@ mod tests {
             "/controls/panel/image",
             "/controls/dial/image",
             "/controls/knobs/0/value",
-            "/controls/knobs/3/led",   // out of range: no topic
+            "/controls/knobs/3/led", // out of range: no topic
             "/controls/keys/15/brightness",
             "/controls/base/brightness",
             "/settings/x",

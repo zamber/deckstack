@@ -787,7 +787,10 @@ mod tests {
         assert!(topic_ev.get("rev").is_none());
         // backlight: keys brightness -> deck/control/keys.3/backlight
         let rev2 = h
-            .set(Transaction::new(vec![Op::set("/controls/keys/3/brightness", json!(42))]))
+            .set(Transaction::new(vec![Op::set(
+                "/controls/keys/3/brightness",
+                json!(42),
+            )]))
             .unwrap();
         let mut msgs = Vec::new();
         while let Ok(m) = rx.recv_timeout(Duration::from_millis(500)) {
