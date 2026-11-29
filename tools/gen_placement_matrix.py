@@ -28,12 +28,24 @@ of the same kind at the same connector (same connector + same kind => same
 rotation family; 2x2 knobs/dial free-rotate anyway, the solver expands all four
 rotations for them).
 
+DS-143 (rotation anchor): every entry's rotation is re-derived from the
+PHYSICAL invariant, not from the session-relative sweep labels: the module's
+corner indicator (fixed standard per kind at rot 0: knobs/faders/rollers/dial =
+TR, keys = TL) must sit at an OUTWARD corner of the connector cell (the cell is
+the module's outward corner; the connector plug is at the diagonally opposite,
+center-nearest corner). I.e. rot is valid iff
+`rot_corner(I0[kind], rot) in outward_corners(col, row)`. Entries whose listed
+rotation already satisfies the invariant keep it; violating entries (e.g. all
+knobs at bottom-edge cells, reported 180 deg off on the live deck) are re-set
+to the invariant rotation. `cross_check` (run by --check) audits all 135
+entries against this invariant.
+
 Outputs (both kept in sync):
   docs/discovery/salon-001/placement-matrix.json
   clients/preview-web/placement-matrix.json
 
 Run: python3 tools/gen_placement_matrix.py [--check]
-  --check   validate only (cross-checks + coverage), do not write
+  --check   validate only (cross-checks + DS-143 invariant audit), do not write
 """
 
 from __future__ import annotations
@@ -80,6 +92,103 @@ def keeps_cell_on_base(kind, col, row, rot, cols=6, rows=4):
     ox, oy = {"TL": (0, 0), "TR": (wp - 1, 0), "BR": (wp - 1, hp - 1), "BL": (0, hp - 1)}[corner]
     c0, r0 = col - ox, row - oy
     return any(0 <= c0 + i < cols and 0 <= r0 + j < rows for i in range(wp) for j in range(hp))
+
+
+# ---- DS-143: the physical rotation invariant -------------------------------
+# The connector cell (col,row) is the module's OUTWARD corner (on the deck
+# edge); the corner indicator (I0 per kind at rot 0) must sit at an outward
+# corner of that cell, diagonally opposite the connector plug (which sits at
+# the center-nearest corner). rot is CCW-positive, so the indicator corner at
+# rot is rot_corner(I0[kind], rot).
+
+CORNER_IDX = {"TL": 0, "TR": 1, "BR": 2, "BL": 3}
+
+
+def outward_corners(col, row, cols=6, rows=4):
+    """The outward-pointing grid corners at a connector cell. A GRID-CORNER cell
+    (one of the four corners of the base) is unambiguous: the outward corners are
+    the two corners of its horizontal deck edge (top edge for row 0, bottom edge
+    for the last row). Non-corner cells (edge-middle connectors, interior) are
+    ambiguous — the indicator rule in top_left_from_connector picks the corner
+    that keeps the footprint on the base."""
+    on_top = row <= 0
+    on_bottom = row >= rows - 1
+    on_left = col <= 0
+    on_right = col >= cols - 1
+    if on_top and (on_left or on_right):
+        return {"TL", "TR"}
+    if on_bottom and (on_left or on_right):
+        return {"BL", "BR"}
+    return None  # ambiguous cell: any corner keeping the footprint on-base
+
+
+def keeps_indicator_on_base(kind, col, row, rot, cols=6, rows=4):
+    """The module seated with its corner INDICATOR at the connector cell
+    (col,row), rotation rot, keeps >= 1 footprint cell on the grid."""
+    w, h = FOOTPRINT[kind]
+    wp, hp = (h, w) if rot % 180 else (w, h)
+    corner = rot_corner(I0[kind], rot)
+    ox, oy = {"TL": (0, 0), "TR": (wp - 1, 0), "BR": (wp - 1, hp - 1), "BL": (0, hp - 1)}[corner]
+    c0, r0 = col - ox, row - oy
+    return any(0 <= c0 + i < cols and 0 <= r0 + j < rows for i in range(wp) for j in range(hp))
+
+
+def invariant_rots(kind, col, row, cols=6, rows=4):
+    """DS-143: every rotation that places the corner indicator at an outward
+    corner of the connector cell. Grid-corner cells: the indicator must be one
+    of the two corners of the cell's horizontal deck edge (the connector cell is
+    the module's outward corner; the plug sits diagonally opposite at the
+    center-nearest corner). Ambiguous (edge-middle/interior) cells: any
+    rotation whose indicator-corner placement keeps >= 1 cell on the base."""
+    ow = outward_corners(col, row, cols, rows)
+    if ow is not None:
+        rots = [r for r in (0, 90, 180, 270) if rot_corner(I0[kind], r) in ow]
+    else:
+        rots = [r for r in (0, 90, 180, 270) if keeps_indicator_on_base(kind, col, row, r, cols, rows)]
+    fitting = [r for r in rots if keeps_cell_on_base(kind, col, row, r, cols, rows)]
+    return fitting or rots
+
+
+def rederive_rotations(matrix):
+    """DS-143 fix: for every entry, keep the listed rotation(s) that satisfy the
+    invariant; if none does, re-set the entry to the invariant rotation
+    (smallest, deterministic). Returns (matrix, list of fixed keys with details)."""
+    fixed = []
+    for key, e in matrix.items():
+        kind = key.partition("@")[0]
+        if kind not in I0 or not isinstance(e.get("col"), int) or not isinstance(e.get("row"), int):
+            continue
+        inv = invariant_rots(kind, e["col"], e["row"])
+        listed = e.get("rotations") if "rotations" in e else ([e["rot"]] if "rot" in e else [])
+        keep = [r for r in listed if r in inv]
+        if keep == listed and listed:
+            continue
+        new = keep or [min(inv)]
+        fixed.append("%s: %s -> %s (cell (%d,%d), invariant %s)" % (
+            key, listed or None, new, e["col"], e["row"], inv))
+        if "rotations" in e:
+            del e["rotations"]
+        if len(new) == 1:
+            e["rot"] = new[0]
+        else:
+            e["rotations"] = new
+    return matrix, fixed
+
+
+def invariant_violations(matrix, cols=6, rows=4):
+    """DS-143 audit: every entry must list at least one rotation that places the
+    indicator at an outward corner of its connector cell. Returns problem lines."""
+    problems = []
+    for key, e in sorted(matrix.items()):
+        kind = key.partition("@")[0]
+        if kind not in I0 or not isinstance(e.get("col"), int) or not isinstance(e.get("row"), int):
+            continue
+        inv = invariant_rots(kind, e["col"], e["row"], cols, rows)
+        listed = e.get("rotations") if "rotations" in e else ([e["rot"]] if "rot" in e else [])
+        if not any(r in inv for r in listed):
+            problems.append("DS-143 invariant: %s cell (%s,%s) rotations %s, indicator corner must be "
+                            "at an outward corner (invariant rotations %s)" % (key, e["col"], e["row"], listed, inv))
+    return problems
 
 
 # ---- Slot::parse / Slot::position mirror (crates/ds-device/src/slot.rs) ----
@@ -195,7 +304,9 @@ def rot_family(existing, kind, slot, cell):
 
 def build_matrix(existing):
     """Full matrix: swept entries preserved, every missing (kind, slot) added
-    with confidence derived-arithmetic. Returns (matrix, report lines)."""
+    with confidence derived-arithmetic, then DS-143: every entry's rotation
+    re-derived from the physical invariant (violations fixed). Returns
+    (matrix, report lines)."""
     out = {k: dict(v) for k, v in existing.items()
            if v.get("confidence") in SWEPT_CONFIDENCES}
     report = []
@@ -211,6 +322,8 @@ def build_matrix(existing):
             out[key] = entry
             report.append("added %s: cell %s %s (%s)" % (
                 key, cell, entry.get("rot", entry.get("rotations")), DERIVED_CONFIDENCE))
+    out, fixed = rederive_rotations(out)
+    report.extend("DS-143 rotation re-anchored: " + f for f in fixed)
     return out, report
 
 
@@ -255,6 +368,9 @@ def cross_check(existing, matrix):
                 if (matrix[key].get("col"), matrix[key].get("row")) != CONNECTOR_CELLS[slot]:
                     problems.append("%s: derived entry cell (%s,%s) != arithmetic cell %s" % (
                         key, matrix[key].get("col"), matrix[key].get("row"), CONNECTOR_CELLS[slot]))
+    # DS-143: every entry's rotation places the corner indicator at an outward
+    # corner of its connector cell (physical invariant, not session labels)
+    problems.extend(invariant_violations(matrix))
     return problems
 
 
@@ -276,12 +392,21 @@ def main(argv=None):
     existing = load_existing(MATRIX_PATHS[0])
     matrix, report = build_matrix(existing)
     problems = cross_check(existing, matrix)
+    # DS-143 audit of the matrix AS IT EXISTS on disk (before re-derivation):
+    # every entry must place the corner indicator at an outward corner of its
+    # connector cell; violations are listed and re-anchored by build_matrix.
+    existing_viol = invariant_violations(existing)
+    for v in existing_viol:
+        print("AUDIT " + v)
 
     print("before: " + stats(existing))
     print("after:  " + stats(matrix))
     print("added %d derived-arithmetic entries:" % len(report))
     for line in report:
         print("  " + line)
+    n_ds143 = sum(1 for l in report if l.startswith("DS-143"))
+    print("DS-143: %d rotation(s) re-anchored to the physical invariant (%d violations in the on-disk matrix)"
+          % (n_ds143, len(existing_viol)))
     conflicts = []
     per_slot = {}
     for key, e in existing.items():
@@ -301,7 +426,7 @@ def main(argv=None):
         return 1
     print("cross-check PASS: position() collision-free and matching slot.rs; deck-map pins exact; "
           "every swept cell accounted for; all (kind, slot) pairs covered; derived entries match "
-          "the arithmetic cells")
+          "the arithmetic cells; DS-143: all entries satisfy the corner-indicator invariant")
     if args.check:
         return 0
     for path in MATRIX_PATHS:

@@ -124,25 +124,68 @@ def map_rot(rot, orientation):
     return (rot + 90) % 360 if orientation == "vertical" else rot
 
 
+# Corner indicator at rot 0 per kind (README reference table; DS-143: the
+# indicator sits at an OUTWARD corner of the connector cell, the plug at the
+# diagonally opposite center-nearest corner).
+I0 = {"keys": "TL", "knobs": "TR", "faders": "TR", "rollers": "TR", "dial": "TR"}
+OPP = {"TL": "BR", "BR": "TL", "TR": "BL", "BL": "TR"}
+CCW = {"TL": "BL", "BL": "BR", "BR": "TR", "TR": "TL"}  # corner cycle under +90 deg CCW
+CORNER_IDX = {"TL": 0, "TR": 1, "BR": 2, "BL": 3}
+
+
+def rot_corner(corner, rot):
+    for _ in range(rot // 90):
+        corner = CCW[corner]
+    return corner
+
+
 def top_left_from_connector(kind, cc, cr, rot, cols, rows):
     """DS-122 matrix semantics: (cc, cr) is the CONNECTOR cell — the module's
     outward (deck-edge) corner; the module extends inward onto the grid.
-    Edge-middle connectors are ambiguous between two corners; the cross-position
-    rule picks: the corner indicator at rot 0 is TL for keys, TR for the others,
-    the connector sits diagonally opposite, turned by rot (CCW positive).
-    Mirrors topLeftOf() in clients/preview-web/app.js (DS-124)."""
+    A connector on a grid CORNER cell (a perimeter corner) is unambiguous: the
+    footprint's deck corner sits at the cell. An EDGE-MIDDLE connector (on a
+    perimeter edge but not at a corner — e.g. (3,0)/(3,3) middle-top/bottom on
+    the 6x4 grid) is ambiguous between the edge's two corners; the DS-143
+    cross-position rule picks: the corner indicator at rot 0 is TL for keys,
+    TR for the others, and at rotation rot it sits at rot_corner(I0, rot) —
+    if that is one of the edge's two outward corners it is placed at the cell,
+    otherwise the candidate keeping the most cells on the base wins.
+    Mirrors topLeftOf() in clients/preview-web/app.js (DS-124, DS-143)."""
     w, h = rotated_wh(kind, rot)
-    cx, cy = (cols - 1) / 2.0, (rows - 1) / 2.0
-    dx = -1 if cc < cx else 1 if cc > cx else 0
-    dy = -1 if cr < cy else 1 if cr > cy else 0
     corners = [(0, 0), (w - 1, 0), (w - 1, h - 1), (0, h - 1)]  # TL, TR, BR, BL
-    if dx != 0 and dy != 0:
-        idx = 0 if dx < 0 and dy < 0 else 1 if dx > 0 and dy < 0 else 2 if dx > 0 else 3
+    on_left = cc <= 0
+    on_right = cc >= cols - 1
+    on_top = cr <= 0
+    on_bottom = cr >= rows - 1
+    if on_top and on_left:
+        idx = 0
+    elif on_top and on_right:
+        idx = 1
+    elif on_bottom and on_right:
+        idx = 2
+    elif on_bottom and on_left:
+        idx = 3
     else:
-        cands = [0, 1] if dy < 0 else [2, 3] if dy > 0 else [0, 3] if dx < 0 else [1, 2]
-        kind0 = 0 if kind == "keys" else 1
-        want = (kind0 + 3 * ((rot // 90) % 4) + 2) % 4
-        idx = want if want in cands else cands[0]
+        if on_top:
+            cands = [0, 1]
+        elif on_bottom:
+            cands = [2, 3]
+        elif on_left:
+            cands = [0, 3]
+        else:
+            cands = [1, 2]
+
+        def on_base(i):
+            off = corners[i]
+            c0, r0 = cc - off[0], cr - off[1]
+            return sum(1 for x in range(w) for y in range(h)
+                       if 0 <= c0 + x < cols and 0 <= r0 + y < rows)
+
+        idx_ind = CORNER_IDX[rot_corner(I0[kind], rot)]
+        if on_base(idx_ind) > 0:
+            idx = idx_ind  # DS-143: the indicator corner sits at the connector cell
+        else:
+            idx = max(cands, key=on_base)
     off = corners[idx]
     return cc - off[0], cr - off[1], w, h
 
@@ -159,7 +202,8 @@ def candidates_for(matrix, kind, slot, orientation, connector_semantics=False):
     if entry is None:
         return []
     ecol, erow = entry["col"], entry["row"]
-    rots = [0, 90, 180, 270] if kind in SQUARE_KINDS else list(entry.get("rotations") or [entry.get("rot", 0)])
+    entry_rots = list(entry.get("rotations") or [entry.get("rot", 0)])
+    rots = [0, 90, 180, 270] if kind in SQUARE_KINDS else entry_rots
     cols, rows = grid_dims(orientation)
     out, seen = [], set()
     for rot in rots:
@@ -177,7 +221,10 @@ def candidates_for(matrix, kind, slot, orientation, connector_semantics=False):
         key = (c, r, vrot)
         if key not in seen:
             seen.add(key)
-            out.append({"col": c, "row": r, "rot": vrot, "w": w, "h": h})
+            # DS-143: prefer the matrix-listed rotation among in-place candidates
+            # (square 2x2 modules expand all four; the matrix rot is the physical one)
+            out.append({"col": c, "row": r, "rot": vrot, "w": w, "h": h,
+                        "pref": 0 if rot in entry_rots else 1})
     return out
 
 
@@ -197,14 +244,15 @@ def connector_cell(cand, cols, rows):
 
 
 def bias_key(cand, cols, rows, orientation):
-    """Deterministic candidate ranking: base-orientation bias first, then the
-    cross-position rule (connector cell nearest the deck center), then
-    coordinates/rotation for a total order."""
+    """Deterministic candidate ranking: DS-143 matrix-listed rotation first (the
+    physical anchor), then base-orientation bias, then the cross-position rule
+    (connector cell nearest the deck center), then coordinates/rotation for a
+    total order."""
     center = ((cols - 1) / 2.0, (rows - 1) / 2.0)
     cc = connector_cell(cand, cols, rows)
     dist2 = (cc[0] - center[0]) ** 2 + (cc[1] - center[1]) ** 2
     orient_rank = 0 if (orientation == "horizontal") == (cand["rot"] % 180 == 0) else 1
-    return (orient_rank, dist2, cand["col"], cand["row"], cand["rot"])
+    return (cand.get("pref", 0), orient_rank, dist2, cand["col"], cand["row"], cand["rot"])
 
 
 def _result(dev, cand=None, reason=None):

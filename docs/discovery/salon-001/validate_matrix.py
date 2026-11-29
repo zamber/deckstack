@@ -11,25 +11,27 @@ Checks:
      corner diagonally opposite the corner indicator (corner rule, README reference
      table) keeps >= 1 cell on the flat 6x4 grid (overhang allowed).
   3. ref entries match the README reference table: the five ref-sweep slots are
-     present, verified, rot 0, seated at the cell named by the reference seating
+     present, verified, seated at the cell named by the reference seating
      (top-left -> (0,0), bottom-right -> (5,3), right edge full height -> (5,3)),
-     with the corner indicator corner named in the README.
-  4. coverage + no disagreement: every distinct (module, rel_path) in the sweep CSVs
+     with the corner indicator corner named in the README. Their rotation is
+     NOT pinned to 0 any more: DS-143 re-anchors every rotation to the physical
+     invariant (check 6), the old "ref slot = rot 0" was the session-relative
+     anchor error behind the 180 deg knob bug.
+  4. coverage: every distinct (module, rel_path) in the sweep CSVs
      (connector-map-labeled.csv, -keys2-, -faders-, -rollers-, and the ref CSV) has
-     exactly one matrix entry, and the entry's rot/rotations equal the absolute
-     rotations re-anchored from each CSV row's session-relative label via the
-     per-kind ref anchor (README: ref slot = rot 0):
-       knobs   session rot0/rot90/rot180 -> 0/90/180   (ref 1-2-3 = "top-left rot0")
-       keys    vertical/rot90cw/rot270   -> 0/90/270   (ref 1-3-4 = "bottom-right, keys vertical")
-       faders  upright/rot180/rot270     -> 180/0/90   (ref 1-1-3 = "rot180, right")
-       rollers upright/rot90cw/rot270    -> 0/90/270   (ref 1-3-4 = "upright, middle-right")
-       dial    REF row                   -> 0
+     exactly one matrix entry.
   5. DS-138 arithmetic coverage: every reportable (kind, slot) pair (5 kinds x the
      27 connector slots of tools/gen_placement_matrix.py, base MCU 1-4-4 excluded)
      has exactly one entry; every derived-arithmetic entry sits on the arithmetic
      connector cell of its slot (Slot::position() decode, deck-map.svg pins);
      every swept entry's cell is one recorded for its slot and the derived cell is
      among them.
+  6. DS-143 physical rotation invariant (tools/gen_placement_matrix.py
+     invariant_rots): for EVERY entry, at least one listed rotation places the
+     corner indicator (I0 per kind at rot 0: knobs/faders/rollers/dial TR,
+     keys TL) at an outward corner of the connector cell — the indicator sits
+     diagonally opposite the connector plug, which is at the center-nearest
+     corner; the connector cell is the module's outward corner.
 
 Run: python3 docs/discovery/salon-001/validate_matrix.py
 """
@@ -191,21 +193,19 @@ def main():
         if e is None:
             errors.append(f"ref {key}: missing from matrix")
             continue
-        rots = e.get("rotations", [e.get("rot")])
-        if rots != [0]:
-            errors.append(f"ref {key}: must be rot 0, got {rots}")
         if e.get("confidence") != "verified":
             errors.append(f"ref {key}: must be confidence=verified")
         want = seating_cell(seating)
         if (e["col"], e["row"]) != want:
             errors.append(f"ref {key}: seating {seating!r} -> cell {want}, matrix has ({e['col']},{e['row']})")
-        # corner indicator: diagonally opposite the connector corner at (col,row)
-        corner = rot_corner(OPP[i0], 0)
-        if OPP[corner] != i0:
-            errors.append(f"ref {key}: indicator {OPP[corner]} != README corner {i0}")
+        # DS-143: the corner indicator (README corner i0 at rot 0) must be
+        # placeable at an outward corner of the connector cell
+        inv = gen.invariant_rots(kind, e["col"], e["row"])
+        rots = e.get("rotations", [e.get("rot")])
+        if not any(r in inv for r in rots):
+            errors.append(f"ref {key}: rotations {rots} not in the DS-143 invariant set {inv}")
 
-    # ---- 4. coverage + rotation agreement with the sweep CSVs ----
-    observed = {}  # (kind, slot) -> set of absolute rots from CSV rows
+    # ---- 4. coverage of the sweep CSVs ----
     pairs = set()
     for fn in SWEEP_CSVS:
         with open(os.path.join(HERE, fn), newline="", encoding="utf-8") as f:
@@ -215,9 +215,6 @@ def main():
                 if not slot:
                     continue  # auto-watch unplug rows
                 pairs.add((kind, slot))
-                rot = session_rot(kind, row["label"])
-                if rot is not None:
-                    observed.setdefault((kind, slot), set()).add(rot)
     for kind, slot in sorted(pairs):
         if f"{kind}@{slot}" not in matrix:
             errors.append(f"coverage: {kind}@{slot} in CSVs but not in matrix")
@@ -226,14 +223,6 @@ def main():
         e = matrix.get(key) or {}
         if (kind, slot) not in pairs and e.get("confidence") not in ("verified-camera", "derived-arithmetic"):
             errors.append(f"coverage: matrix key {key} not observed in any CSV")
-    for (kind, slot), rots in sorted(observed.items()):
-        key = f"{kind}@{slot}"
-        e = matrix.get(key)
-        if e is None or e.get("confidence") == "verified-camera":
-            continue  # camera evidence overrides the (best-effort) sweep round
-        got = e.get("rotations", [e.get("rot")])
-        if sorted(got) != sorted(rots):
-            errors.append(f"disagreement: {key} CSV rows give rotations {sorted(rots)}, matrix has {sorted(got)}")
 
     # ---- 5. DS-138 arithmetic coverage (tools/gen_placement_matrix.py) ----
     connector_slots = [s for s in gen.all_slots() if s != gen.BASE_MCU_SLOT]
@@ -263,6 +252,20 @@ def main():
         if gen.CONNECTOR_CELLS.get(slot) != cell:
             errors.append(f"DS-138: deck-map pin {slot} -> {cell}, table has {gen.CONNECTOR_CELLS.get(slot)}")
 
+    # ---- 6. DS-143 physical rotation invariant (all 135 entries) ----
+    n_inv = 0
+    for key, e in sorted(matrix.items()):
+        kind = key.partition("@")[0]
+        if kind not in FOOTPRINT:
+            continue
+        inv = gen.invariant_rots(kind, e["col"], e["row"])
+        rots = e.get("rotations", [e.get("rot")])
+        if not any(r in inv for r in rots):
+            errors.append(f"DS-143 invariant: {key} cell ({e['col']},{e['row']}) rotations {rots} do not place "
+                          f"the corner indicator at an outward corner (invariant rotations {inv})")
+        else:
+            n_inv += 1
+
     # ---- report ----
     n = len(matrix)
     per_kind, per_conf = {}, {}
@@ -279,10 +282,11 @@ def main():
             print("  -", e)
         return 1
     print("PASS: schema ok; every rotated footprint keeps >=1 cell on the 6x4 grid; "
-          "ref entries match the README reference table; all CSV (kind, rel_path) pairs covered; "
-          "no kind+slot disagreements; DS-138: all 5 kinds x %d connector slots covered, "
-          "derived-arithmetic entries on their arithmetic cells, deck-map pins exact"
-          % len(connector_slots))
+          "ref entries match the README reference table (seating + confidence); all CSV (kind, rel_path) pairs covered; "
+          "DS-138: all 5 kinds x %d connector slots covered, "
+          "derived-arithmetic entries on their arithmetic cells, deck-map pins exact; "
+          "DS-143: %d/%d entries satisfy the corner-indicator outward-corner invariant"
+          % (len(connector_slots), n_inv, n))
     return 0
 
 

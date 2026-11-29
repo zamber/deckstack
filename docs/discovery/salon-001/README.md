@@ -275,3 +275,31 @@ full coverage + arithmetic cells. Evidence: `ds138-coverage.txt`,
 `ds138-gen-report.txt`, `ds138-README.md`. Both copies
 (`docs/discovery/salon-001/placement-matrix.json`, `clients/preview-web/
 placement-matrix.json`) are kept in sync by the generator.
+
+## Rotation re-anchor from the physical invariant (DS-143, 2026-11-29)
+
+The `rot` values inherited from the sweep labels were session-relative (the caveat
+above), anchored by "ref slot = rot 0" — that anchor is what put the knob module's
+corner indicator on the wrong corner (live repro: `knobs@4-4`, base horizontal,
+rendered the knob triangle 180° off). DS-143 re-derives every entry's rotation from
+the physical invariant instead: the corner indicator (fixed standard per kind at
+rot 0 — knobs/faders/rollers/dial TR, keys TL) must sit at an **outward corner of
+the connector cell** (the connector cell is the module's outward corner; the plug
+sits diagonally opposite at the center-nearest corner), i.e.
+`rot_corner(I0[kind], rot) in outward_corners(col, row)` — for grid-corner cells the
+two corners of the cell's horizontal deck edge, for ambiguous (edge-middle/interior)
+cells any corner keeping >= 1 footprint cell on the base
+(`outward_corners`/`invariant_rots` in `tools/gen_placement_matrix.py`).
+`gen_placement_matrix.py --check` audits all 135 entries against it (40 violations in
+the pre-fix matrix, 51 rotations re-anchored, e.g. `knobs@4-4: 90 -> 180`);
+`validate_matrix.py` check 6 enforces it (135/135). The solvers
+(`tools/placement_solver.py` `top_left_from_connector`, `clients/preview-web/app.js`
+`topLeftOf`) classify corner vs edge-middle connectors by the grid perimeter (the
+old center-comparison misclassified middle-top (3,0) / middle-bottom (3,3) as deck
+corners) and place the indicator corner at edge-middle cells when it keeps the
+footprint on the base; square 2×2 modules prefer the matrix-listed rotation among
+their in-place candidates. Camera spot-check of the live config
+(keys@1-3-2, dial@1-2-3, knobs@4-4, rollers@4-2, horizontal) matches the render
+cell-by-cell and rotation-by-rotation. Evidence: `ds143-README.md`,
+`ds143-audit.txt`, `ds143-cam-live-raw.jpg`, `ds143-cam-live-facing-annotated.jpg`,
+`ds143-webapp-live-before.png`, `ds143-webapp-live-after.png`, `ds143-sidebyside.jpg`.

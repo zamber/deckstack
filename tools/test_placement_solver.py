@@ -281,13 +281,34 @@ def test_e_full_matrix_connector_semantics_camera():
         check(not (cells & occupied), f"(e) no overlap at {r['kind']}")
         occupied |= cells
     # ref anchors still land on their README seatings under connector semantics
-    ref_expect = {"knobs@1-2-3": (0, 0), "keys@1-3-4": (2, 1), "faders@1-1-3": (4, 0),
+    # (keys@1-3-4 is "bottom-right, keys VERTICAL" in the ref sweep: portrait
+    # 3x4 footprint at (3,0)-(5,3) after the DS-143 rotation re-anchor)
+    ref_expect = {"knobs@1-2-3": (0, 0), "keys@1-3-4": (3, 0), "faders@1-1-3": (4, 0),
                   "rollers@1-3-4": (5, 0), "dial@1-1-3": (4, 2)}
     for key, want in ref_expect.items():
         kind, slot = key.split("@")
         r = ps.solve([dev((kind, slot))], "horizontal", matrix=matrix, connector_semantics=True)[0]
         check(not r.get("unplaced") and (r["col"], r["row"]) == want,
               f"(e) ref {key} -> top-left {want}, got {(r.get('col'), r.get('row'))}")
+    # DS-143: the physical rotation invariant — knobs@4-4 (bottom-left connector,
+    # base horizontal) renders at rot 180, not the orientation-bias rot 0 (the
+    # live repro: the knob triangle was 180 deg off); rollers@4-2 (bottom-middle)
+    # re-anchors to rot 180 and now fits on the bottom row extending right
+    r = ps.solve([dev(("knobs", "4-4"))], "horizontal", matrix=matrix, connector_semantics=True)[0]
+    check((r["col"], r["row"], r["rotation"]) == (0, 2, 180),
+          f"(e) DS-143 knobs@4-4 -> (0,2,rot180) by matrix-rot preference (got {(r.get('col'), r.get('row'), r.get('rotation'))})")
+    res = ps.solve([dev(p) for p in [("keys", "1-3-2"), ("dial", "1-2-3"), ("knobs", "4-4"), ("rollers", "4-2")]],
+                   "horizontal", matrix=matrix, connector_semantics=True)
+    by = {r["kind"]: r for r in res}
+    check(all(not r.get("unplaced") for r in res),
+          f"(e) DS-143 live config places all 4 modules: {[r.get('reason') for r in res if r.get('unplaced')]}")
+    check((by["rollers"]["col"], by["rollers"]["row"]) == (3, 3),
+          f"(e) DS-143 rollers@4-2 at connector (3,3) extending right, got {(by['rollers'].get('col'), by['rollers'].get('row'))}")
+    occ = set()
+    for r in res:
+        cells = {tuple(c) for c in r["cells"]}
+        check(not (cells & occ), f"(e) DS-143 live config: no overlap at {r['kind']}")
+        occ |= cells
     print("PASS (e) full matrix, connector-cell semantics, camera-verified real-deck layout "
           "(keys TL, knobs TR, rollers BL horizontal, dial BR; ref anchors on their seatings)")
 

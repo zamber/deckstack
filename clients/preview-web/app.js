@@ -210,23 +210,42 @@
 
   // Top-left cell of a module whose connector cell is (cc,cr) at rotation rot.
   // The connector cell is the module's OUTWARD corner (the deck-edge corner);
-  // the module extends inward onto the grid. Edge-middle connectors (top/bottom/
-  // left/right middle) are ambiguous between two corners — the cross-position
-  // rule picks: the corner indicator at rot 0 is TL for keys, TR for the others,
-  // the connector sits diagonally opposite, turned by rot (CCW positive).
+  // the module extends inward onto the grid. A connector on a grid CORNER cell
+  // (a perimeter corner) is unambiguous: the footprint's deck corner sits at the
+  // cell. Edge-middle connectors (on a perimeter edge but not at a corner, e.g.
+  // (3,0)/(3,3) on the 6x4 grid) are ambiguous between the edge's two corners —
+  // the DS-143 cross-position rule picks: the corner indicator at rot 0 is TL
+  // for keys, TR for the others, and at rotation rot it sits at
+  // rotCorner(I0, rot); if placing that indicator corner at the cell keeps >= 1
+  // footprint cell on the base it is used, otherwise the edge candidate keeping
+  // the most cells on the base wins.
+  var I0 = { keys: "TL", knobs: "TR", faders: "TR", rollers: "TR", dial: "TR" };
+  var CCW = { TL: "BL", BL: "BR", BR: "TR", TR: "TL" }; // corner cycle under +90 deg CCW
+  var CIDX = { TL: 0, TR: 1, BR: 2, BL: 3 };
+  function rotCorner(c, rot) { for (var i = 0; i < rot / 90; i++) { c = CCW[c]; } return c; }
   function topLeftOf(kind, fp, cc, cr, rot, cols, rows) {
     var rs = rotSize(fp, rot);
-    var cx = (cols - 1) / 2, cy = (rows - 1) / 2;
-    var dx = cc < cx ? -1 : cc > cx ? 1 : 0;
-    var dy = cr < cy ? -1 : cr > cy ? 1 : 0;
     var corners = [[0, 0], [rs[0] - 1, 0], [rs[0] - 1, rs[1] - 1], [0, rs[1] - 1]]; // TL,TR,BR,BL
+    var onLeft = cc <= 0, onRight = cc >= cols - 1, onTop = cr <= 0, onBottom = cr >= rows - 1;
     var idx;
-    if (dx !== 0 && dy !== 0) { idx = dx < 0 ? (dy < 0 ? 0 : 3) : (dy < 0 ? 1 : 2); }
+    if (onTop && onLeft) { idx = 0; }
+    else if (onTop && onRight) { idx = 1; }
+    else if (onBottom && onRight) { idx = 2; }
+    else if (onBottom && onLeft) { idx = 3; }
     else {
-      var cands = dy < 0 ? [0, 1] : dy > 0 ? [2, 3] : dx < 0 ? [0, 3] : [1, 2];
-      var kindIdx0 = kind === "keys" ? 0 : 1;
-      var want = (kindIdx0 + 3 * ((rot / 90) % 4) + 2) % 4;
-      idx = cands.indexOf(want) >= 0 ? want : cands[0];
+      var cands = onTop ? [0, 1] : onBottom ? [2, 3] : onLeft ? [0, 3] : [1, 2];
+      function onBase(i) {
+        var off = corners[i], c0 = cc - off[0], r0 = cr - off[1], n = 0;
+        for (var x = 0; x < rs[0]; x++) for (var y = 0; y < rs[1]; y++)
+          if (c0 + x >= 0 && c0 + x < cols && r0 + y >= 0 && r0 + y < rows) { n++; }
+        return n;
+      }
+      var idxInd = CIDX[rotCorner(I0[kind] || "TR", rot)];
+      if (onBase(idxInd) > 0) { idx = idxInd; }
+      else {
+        idx = cands[0];
+        for (var ci = 1; ci < cands.length; ci++) { if (onBase(cands[ci]) > onBase(idx)) { idx = cands[ci]; } }
+      }
     }
     return { col: cc - corners[idx][0], row: cr - corners[idx][1], w: rs[0], h: rs[1] };
   }
@@ -284,7 +303,8 @@
       var fp = FOOTPRINT[d.kind] || [2, 1];
       var entry = MATRIX[d.kind + "@" + (d.slot || "")];
       if (!entry) { out.push({ serial: m.serial, d: d, unplaced: "no matrix entry" }); return; }
-      var baseRots = SQUARE_KINDS[d.kind] ? [0, 90, 180, 270] : (entry.rotations || [entry.rot || 0]);
+      var entryRots = entry.rotations || [entry.rot || 0];
+      var baseRots = SQUARE_KINDS[d.kind] ? [0, 90, 180, 270] : entryRots;
       var cands = [];
       baseRots.forEach(function (r0) {
         var rot = mapRot(r0, vertical);
@@ -295,11 +315,14 @@
         if (cellsOverlap(used, tl.col, tl.row, tl.w, tl.h)) { return; }
         var bias = vertical ? (rot % 180 === 90 ? 0 : 1) : (rot % 180 === 0 ? 0 : 1);
         var dcx = Math.abs(cc - cx), dcy = Math.abs(cr - cy);
-        cands.push({ col: tl.col, row: tl.row, w: tl.w, h: tl.h, rot: rot, bias: bias, cd: dcx + dcy });
+        // DS-143: the matrix-listed rotation is the physical anchor — prefer it
+        // among in-place candidates (square 2x2 modules expand all four)
+        var pref = entryRots.indexOf(r0) >= 0 ? 0 : 1;
+        cands.push({ col: tl.col, row: tl.row, w: tl.w, h: tl.h, rot: rot, bias: bias, pref: pref, cd: dcx + dcy });
       });
       if (!cands.length) { out.push({ serial: m.serial, d: d, unplaced: "connector taken / no fit" }); return; }
       cands.sort(function (a, b) {
-        return (a.bias - b.bias) || (a.cd - b.cd) || (a.col - b.col) || (a.row - b.row) || (a.rot - b.rot);
+        return (a.pref - b.pref) || (a.bias - b.bias) || (a.cd - b.cd) || (a.col - b.col) || (a.row - b.row) || (a.rot - b.rot);
       });
       var p = cands[0];
       markCells(used, p.col, p.row, p.w, p.h);
