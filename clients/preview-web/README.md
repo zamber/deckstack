@@ -1,11 +1,12 @@
 # clients/preview-web — static preview webapp (ticket DS-121)
 
 A single-page, stdlib-only, **no-build-step** webapp that visualizes the deck as
-the daemon sees it: the base connector grid with each module placed from its `slot`
-via the DS-122 placement matrix + DS-123 solver (flat 6×4 vs vertical 4×6,
-`docs/contracts/placement.md`), the control surface, and — on hover/click of a
-control — the plugin actions bound to it (name, params schema, capabilities) from
-the action-metadata aggregate.
+the daemon sees it: the base connector grid with each module drawn at its
+**daemon-provided placement** (DS-149/DS-158: `/devices[].placement` +
+`deck/device/<serial>/placement` — the webapp carries no placement matrix and no
+solver of its own; a pre-DS-149 daemon gets an explicit "daemon too old" overlay),
+the control surface, and — on hover/click of a control — the plugin actions bound
+to it (name, params schema, capabilities) from the action-metadata aggregate.
 
 It is a **separate client app**, not part of the daemon: nothing in `crates/` serves
 this HTML, and the no-UI scope of `docs/00-scope.md` delta 4 / ADR-014 is untouched.
@@ -20,12 +21,10 @@ loopback `Host` check). The app never sends a mutating op.
 ```
 clients/preview-web/
   index.html   the page (loads config.js, app.js, style.css)
-  app.js       vanilla JS + SVG rendering, WS/HTTP client (deck map + DS-123 solver)
+  app.js       vanilla JS + SVG rendering, WS client (deck map from daemon placement)
   style.css    dark theme
   config.js    optional static config (window.PREVIEW_WEB_CONFIG)
-  placement-matrix.json   the DS-122 matrix served to the in-page solver (byte-identical
-               to docs/discovery/salon-001/placement-matrix.json)
-  tests/       e2e_vdev.py (DS-129) and ds131_perf.py (DS-131) playwright harnesses
+  tests/       e2e_vdev.py (DS-129/DS-158) and ds131_perf.py (DS-131) playwright harnesses
   README.md    this file
 ```
 
@@ -59,12 +58,15 @@ browser blocks the HTTP `fetch` reads; the app then falls back to the
 `?token=` on the WS upgrade precisely because browsers cannot set handshake
 headers — ADR-019).
 
-## Defensive reads (daemons older than DS-112)
+## Daemon requirements (DS-158, alpha break)
 
-`/devices/<serial>.position` and `.orientation` have been reported since DS-112
-(merged on main). The app still reads them **only if present**; against an older
-daemon (e.g. the 0.1.0 alpha) it falls back to serial-keyed placement on the
-connector grid and defaults the base orientation to flat.
+The webapp **requires a DS-149 daemon**: placement comes only from
+`/devices[].placement` + `deck/device/<serial>/placement`. There is no local
+fallback (the DS-122 matrix and DS-123 JS solver were deleted); against a daemon
+that publishes no `placement` field at all, the deck slab renders with a
+"daemon too old: needs DS-149 placement API" overlay and every device is listed
+in the off-deck strip. Base orientation is read from the base device's
+`orientation` field (reported since DS-112) and defaults to flat.
 
 ## Test
 

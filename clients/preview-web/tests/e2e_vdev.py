@@ -1,20 +1,26 @@
 #!/usr/bin/env python3
-"""e2e_vdev.py — DS-129 end-to-end verification of the preview-webapp loop.
+"""e2e_vdev.py — DS-129/DS-158 end-to-end verification of the preview-webapp loop.
 
 Drives the real webapp (clients/preview-web, served at http://127.0.0.1:8080/)
-in headless chromium against the running vdev demo daemon, executes a scripted
-sequence of KNOWN attach / re-attachment points with ds-vdevctl, and asserts
-after every step:
+in headless chromium against a PRIVATE DS-149 vdev daemon (never the shared
+/tmp/ds121-demo one — it is read-only), executes a scripted sequence of KNOWN
+attach / re-attachment points with ds-vdevctl, and asserts after every step:
 
-  * DOM placements == tools/placement_solver.py solve(devices, orientation,
-    matrix=clients/preview-web/placement-matrix.json, connector_semantics=True)
+  * DOM placements == the daemon's OWN /devices[].placement (DS-158: the app
+    carries no placement matrix and no local solver — placement is daemon-only)
     for the device set reported by GET /preview/api/state;
   * zero cell overlaps between rendered modules;
   * the "not on deck:" strip lists exactly the unplaced modules with the right
-    reason (no matrix entry / no fit / disconnected);
+    reason (no matrix entry / no fit / disconnected / unplaced);
   * no page reload (window.__nore marker survives every step);
   * the streamed screen <image> href never goes empty once set (no flicker,
     watched by an in-page rAF sampler plus 100 ms samples during streaming).
+
+DS-158 also runs a pre-DS-149 daemon simulation (--vdev-only includes it): an
+in-page WS proxy strips `placement`/`placement_reason` from every snapshot and
+/devices event, and the run asserts the "daemon too old: needs DS-149 placement
+API" error overlay is shown, no module is drawn, and every device is listed in
+the off-deck strip.
 
 It also measures (DS-126 acceptance perf):
   (a) page-open -> first streamed frame applied (window.__frameFirstAt);
@@ -29,19 +35,28 @@ Finally it does one READ-ONLY sanity pass against the live deck (port 43541):
 render vs the live /devices, off-deck strip handling of disconnected modules,
 screenshot ds129-live.png. The live deck is never written to.
 
-How to run (repo root, vdev demo daemon + `serve.py` on 8080 already running —
-see docs/discovery/salon-001/verification-ds124.md §1):
+How to run (repo root; build + run your OWN DS-149 vdev daemon on a private
+socket/port and serve this app on :8080 — the shared /tmp/ds121-demo demo is
+READ-ONLY and may run an older daemon):
+
+    cargo build --bin ds-vdev --bin ds-vdevctl --bin ds-daemon
+    target/debug/ds-vdev --socket /tmp/mydemo/vdev.sock &
+    target/debug/ds-daemon run --device virtual:/tmp/mydemo/vdev.sock \
+        --data-dir /tmp/mydemo --preview
+    # port from /tmp/mydemo/http.port, token from /tmp/mydemo/token
+    python3 clients/preview-web/serve.py 8080 &   # or any static server
 
     python3 -m pip install --user playwright        # once
     python3 -m playwright install chromium          # once; alternatively any
         # chromium under ~/.cache/ms-playwright/chromium-*/chrome-linux*/chrome
         # is auto-detected if the pinned browser is missing
-    python3 clients/preview-web/tests/e2e_vdev.py                 # vdev e2e + live pass
-    python3 clients/preview-web/tests/e2e_vdev.py --vdev-only     # vdev e2e only
+    DS129_VDEV_SOCK=/tmp/mydemo/vdev.sock DS129_VDEV_PORT=$(cat /tmp/mydemo/http.port) \
+    DS129_VDEV_TOKEN=$(cat /tmp/mydemo/token) DS129_SHOTS=/tmp/shots \
+        python3 clients/preview-web/tests/e2e_vdev.py --vdev-only   # vdev e2e + DS-158 sim-old
     python3 clients/preview-web/tests/e2e_vdev.py --live-only     # live sanity only
     python3 clients/preview-web/tests/e2e_vdev.py --out /tmp/ds129.json   # + JSON dump
 
-Env overrides: DS129_VDEV_SOCK, DS129_VDEV_PORT, DS129_VDEV_TOKEN,
+Env overrides: DS129_VDEV_SOCK, DS129_VDEV_PORT, DS129_VDEV_TOKEN, DS129_VDEVCTL,
 DS129_LIVE_PORT, DS129_LIVE_TOKEN, DS129_WEBAPP, DS129_SHOTS, DS129_OUT.
 
 Screenshots are written to docs/discovery/salon-001/ds129-*.png.
@@ -65,13 +80,15 @@ import time
 import urllib.request
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
-sys.path.insert(0, os.path.join(REPO, "tools"))
-import placement_solver as ps  # noqa: E402
 
-MATRIX = json.load(open(os.path.join(REPO, "clients", "preview-web", "placement-matrix.json")))
+# DS-158: the webapp no longer embeds the placement matrix (deleted with the JS
+# solver) — expectations below are the daemon's own /devices[].placement. The
+# footprints are only used to size the drawn body from placement.rot (w/h swap
+# at rot % 180 == 90), mirroring app.js FOOTPRINT/rotSize.
+FP = {"keys": (4, 3), "faders": (2, 4), "knobs": (2, 2), "rollers": (1, 4), "dial": (2, 2)}
 
 VDEV_SOCK = os.environ.get("DS129_VDEV_SOCK", "/tmp/ds121-demo/vdev.sock")
-VDEVCTL = os.path.join(REPO, "target", "debug", "ds-vdevctl")
+VDEVCTL = os.environ.get("DS129_VDEVCTL", os.path.join(REPO, "target", "debug", "ds-vdevctl"))
 VDEV_PORT = int(os.environ.get("DS129_VDEV_PORT", "39955"))
 VDEV_TOKEN = os.environ.get(
     "DS129_VDEV_TOKEN",
@@ -101,7 +118,7 @@ REF_SLOTS = {
 # 1-1-3 to free 1-3-4; every target slot of the ticket's sequence is still
 # visited (keys 2-2 and 1-3-4, rollers 1-1-4, knobs 1-4-3, faders 1-2-1 off-deck).
 MOVES = [
-    ("faders", "1-2-1", "01-faders-1-2-1"),   # off-deck: no matrix entry for faders@1-2-1
+    ("faders", "1-2-1", "01-faders-1-2-1"),   # off-deck: unplaceable (daemon reason -> "no fit")
     ("dial", "1-1-3", "02-dial-1-1-3"),       # frees 1-3-4 for the keys move
     ("keys", "2-2", "03-keys-2-2"),
     ("keys", "1-3-4", "04-keys-1-3-4"),
@@ -171,6 +188,60 @@ window.__flicker = [];
 })();
 """
 
+# DS-158: in-page WS proxy that strips `placement`/`placement_reason` from every
+# preview.snapshot and /devices event (and neutralizes deck/device/*/placement
+# topic events), simulating a pre-DS-149 daemon at the WS boundary. The app sets
+# ws.onmessage as a property, so the Proxy intercepts that setter and rewrites
+# the message before the app's handler sees it.
+STRIP_PLACEMENT_JS = r"""
+(function () {
+  function stripDev(d) {
+    if (d && typeof d === 'object') { delete d.placement; delete d.placement_reason; }
+  }
+  function stripMsg(msg) {
+    if (msg.op === 'preview.snapshot' && msg.state && msg.state.devices) {
+      Object.values(msg.state.devices).forEach(stripDev);
+    }
+    if (msg.op === 'event' && msg.value && typeof msg.value === 'object' &&
+        msg.path && msg.path.indexOf('/devices') === 0) {
+      if (msg.value.devices) { Object.values(msg.value.devices).forEach(stripDev); }
+      else { stripDev(msg.value); }
+    }
+    if (msg.op === 'event' && msg.topic && msg.topic.indexOf('deck/device/') === 0 &&
+        msg.topic.split(/[./]/).filter(Boolean)[3] === 'placement') {
+      msg.payload = {};
+    }
+  }
+  const Orig = window.WebSocket;
+  function Wrapped(url, proto) {
+    const ws = proto ? new Orig(url, proto) : new Orig(url);
+    return new Proxy(ws, {
+      get(t, k) {
+        if (k === 'onmessage') { return t.onmessage; }
+        const v = t[k];
+        return typeof v === 'function' ? v.bind(t) : v;
+      },
+      set(t, k, v) {
+        if (k === 'onmessage' && typeof v === 'function') {
+          t.onmessage = (m) => {
+            try {
+              const msg = JSON.parse(m.data);
+              stripMsg(msg);
+              v(new MessageEvent('message', { data: JSON.stringify(msg) }));
+            } catch (e) { v(m); }
+          };
+          return true;
+        }
+        t[k] = v;
+        return true;
+      }
+    });
+  }
+  Wrapped.prototype = Orig.prototype;
+  window.WebSocket = Wrapped;
+})();
+"""
+
 DOM_SNAPSHOT_JS = r"""
 () => {
   const U = 104, OX = 424, OY = 424;
@@ -192,7 +263,6 @@ DOM_SNAPSHOT_JS = r"""
       w: Math.round((bw + 24) / U), h: Math.round((bh + 24) / U),
       serial: g.getAttribute('data-serial'),
       disc: g.getAttribute('class').indexOf('disconnected') >= 0,
-      loc: !!g.querySelector('title'),   // DS-156: "solved locally" tooltip on fallback-placed modules
       imgLen: im ? (im.getAttribute('href') || '').length : 0
     };
   });
@@ -200,6 +270,9 @@ DOM_SNAPSHOT_JS = r"""
   const off = (strips.find((s) => s.indexOf('not on deck:') === 0) || '').replace(/^not on deck:\s*/, '');
   return {
     conn: document.getElementById('conn').textContent,
+    overlayVisible: (() => { const o = document.getElementById('deck-overlay');
+                             return o ? !o.classList.contains('hidden') : false; })(),
+    overlayText: (document.getElementById('deck-overlay-text') || {textContent: ''}).textContent,
     revText: document.getElementById('rev').textContent,
     rev: (document.getElementById('rev').textContent.match(/rev (\d+)/) || [null, null])[1],
     orient: document.getElementById('orientation').textContent,
@@ -267,23 +340,23 @@ def vdev_slots() -> dict:
 
 
 def _classify_reason(reason: str) -> str:
-    """Same normalization app.js applies (DS-156): the short off-deck vocabulary."""
-    if "no matrix entry" in (reason or ""):
+    """Same normalization app.js applies (DS-158): the short off-deck vocabulary."""
+    r = reason or ""
+    if "no matrix entry" in r:
         return "no matrix entry"
-    return "no fit"
+    if r:
+        return "no fit"
+    return "unplaced"
 
 
 def expected_from_state(st: dict):
-    """Expected DOM placements, mirroring app.js exactly per daemon generation
-    (DS-156):
-    - a /devices entry with a non-null `placement` object (DS-149 daemon) is used
-      DIRECTLY — placed first, occupying its cells, no local marker (loc=False);
-    - an entry with no `placement` field (old daemon) or placement == null falls
-      back to the embedded-matrix solver: greedy largest-first over the remaining
-      modules with the daemon-placed cells pre-occupied, ranked by the golden
-      tools/placement_solver.py bias key (loc=True "solved locally" marker).
-    Off-deck reasons use the same short vocabulary on both generations."""
+    """Expected DOM placements — the daemon's OWN placement (DS-158): the webapp
+    has no local solver, so a /devices entry with a non-null `placement` object
+    (DS-149) is rendered exactly as published (col,row,rot; w/h from the
+    footprint at rot), and an entry with placement == null (or disconnected) is
+    off-deck with the normalized placement_reason."""
     devs, orientation = [], "horizontal"
+    out = {}
     for serial, d in (st.get("devices") or {}).items():
         kind = d.get("kind") or ""
         if kind.endswith("base"):
@@ -295,47 +368,40 @@ def expected_from_state(st: dict):
             "slot": d.get("slot"),
             "connection": d.get("connection", "connected"),
             "_serial": serial,
-            "_pl": d.get("placement") if "placement" in d else "absent",
-            "_reason": d.get("placement_reason") or "",
         })
-    cols, rows = ps.grid_dims(orientation)
-    out = {}
-    occupied = set()
-    # phase 1: daemon-provided placements (DS-149), used as-is
-    for d in devs:
-        pl = d["_pl"]
-        if d["connection"] == "disconnected":
-            out[(d["kind"], d.get("slot"))] = ("off", "disconnected")
+        key = (kind, d.get("slot"))
+        if d.get("connection") == "disconnected":
+            out[key] = ("off", "disconnected")
             continue
+        pl = d.get("placement")
         if isinstance(pl, dict) and all(isinstance(pl.get(k), int) for k in ("col", "row", "rot")):
-            w, h = ps.FOOTPRINTS[d["kind"]]
+            w, h = FP[kind]
             if pl["rot"] % 180 == 90:
                 w, h = h, w
-            out[(d["kind"], d.get("slot"))] = ("on", pl["col"], pl["row"], pl["rot"], w, h, False)
-            occupied |= ps.cells_of({"col": pl["col"], "row": pl["row"], "w": w, "h": h})
-    # phase 2: local fallback solver for the rest (old daemon, or placement == null)
-    rest = [d for d in devs
-            if (d["kind"], d.get("slot")) not in out and d["connection"] != "disconnected"]
-    order = sorted(range(len(rest)),
-                   key=lambda i: (-ps.FOOTPRINTS[rest[i]["kind"]][0] * ps.FOOTPRINTS[rest[i]["kind"]][1],
-                                  rest[i]["kind"], rest[i]["slot"] or ""))
-    for i in order:
-        d = rest[i]
-        kind, slot = d["kind"], d.get("slot")
-        key = (kind, slot)
-        cands = ps.candidates_for(MATRIX, kind, slot, orientation, connector_semantics=True)
-        if not cands:
-            out[key] = ("off", _classify_reason(d["_reason"] or f"no matrix entry for {kind}@{slot}"))
+            out[key] = ("on", pl["col"], pl["row"], pl["rot"], w, h)
+        else:
+            out[key] = ("off", _classify_reason(d.get("placement_reason") or ""))
+    return out, orientation, devs
+
+
+def expected_old_daemon(st: dict):
+    """DS-158 sim-old expectations: with `placement`/`placement_reason` stripped
+    at the WS boundary, every non-base device is off-deck with reason "unplaced"
+    (disconnected ones keep "disconnected") and the error overlay is up."""
+    devs, orientation = [], "horizontal"
+    out = {}
+    for serial, d in (st.get("devices") or {}).items():
+        kind = d.get("kind") or ""
+        if kind.endswith("base"):
+            o = str(d.get("orientation", "")).lower()
+            orientation = "vertical" if o in ("vertical", "00", "upright") else "horizontal"
             continue
-        valid = [c for c in cands
-                 if ps.on_base(ps.cells_of(c), cols, rows)
-                 and not (ps.cells_of(c) & occupied)]
-        if not valid:
-            out[key] = ("off", _classify_reason(d["_reason"] or "no free candidate"))
-            continue
-        best = min(valid, key=lambda c: ps.bias_key(c, cols, rows, orientation))
-        occupied |= ps.cells_of(best)
-        out[key] = ("on", best["col"], best["row"], best["rot"], best["w"], best["h"], True)
+        devs.append({"kind": kind, "slot": d.get("slot"),
+                     "connection": d.get("connection", "connected")})
+        if d.get("connection") == "disconnected":
+            out[(kind, d.get("slot"))] = ("off", "disconnected")
+        else:
+            out[(kind, d.get("slot"))] = ("off", "unplaced")
     return out, orientation, devs
 
 
@@ -346,7 +412,7 @@ def dom_map(dom: dict) -> dict:
         if m["disc"]:
             out[key] = ("off", "disconnected")
         else:
-            out[key] = ("on", m["col"], m["row"], m["rot"], m["w"], m["h"], m.get("loc", False))
+            out[key] = ("on", m["col"], m["row"], m["rot"], m["w"], m["h"])
     return out
 
 
@@ -433,12 +499,12 @@ class Runner:
     def snap(self):
         return self.page.evaluate(DOM_SNAPSHOT_JS)
 
-    def wait_connected(self, timeout=15):
+    def wait_connected(self, timeout=15, require_mods=True):
         deadline = time.time() + timeout
         while time.time() < deadline:
             try:
                 d = self.snap()
-                if d["conn"] == "connected" and d["rev"] and d["mods"]:
+                if d["conn"] == "connected" and d["rev"] and (d["mods"] or not require_mods):
                     return d
             except Exception:
                 pass
@@ -449,7 +515,7 @@ class Runner:
                    perf=None):
         checks = []
         ok, problems = dom_matches(dom, exp)
-        checks.append(("dom==solver", ok, "; ".join(problems[:6])))
+        checks.append(("dom==daemon-placement", ok, "; ".join(problems[:6])))
         ov = overlaps(dom)
         checks.append(("no-overlap", ov is None, str(ov)))
         es, ds = expected_strip(exp), strip_entries(dom["offText"])
@@ -468,7 +534,7 @@ class Runner:
             "step": step, "cmd": cmd, "ok": step_ok,
             "checks": [{"name": n, "ok": bool(o), "detail": d} for n, o, d in checks],
             "perf": perf or {},
-            "dom": {"mods": [{k: m[k] for k in ("kind", "slot", "col", "row", "rot", "w", "h", "loc")}
+            "dom": {"mods": [{k: m[k] for k in ("kind", "slot", "col", "row", "rot", "w", "h")}
                              for m in dom["mods"]],
                     "offText": dom["offText"], "rev": dom["rev"],
                     "renderCount": dom["renderCount"]},
@@ -476,9 +542,9 @@ class Runner:
         return step_ok
 
     def wait_dom_matches(self, timeout=25.0):
-        """Poll state+DOM until DOM == solver(state). The caller must first ensure
-        the state reflects the commanded change (else a stale DOM trivially
-        matches). Returns (st, exp, dom)."""
+        """Poll state+DOM until DOM == daemon placement of state (DS-158). The
+        caller must first ensure the state reflects the commanded change (else
+        a stale DOM trivially matches). Returns (st, exp, dom)."""
         deadline = time.time() + timeout
         while time.time() < deadline:
             try:
@@ -742,7 +808,10 @@ def run_vdev(pw, args):
     exp, orient, devs = expected_from_state(st)
     ok, problems = dom_matches(dom, exp)
     runner.check_step("00-baseline", "initial open", dom, exp,
-                      extra_checks=[("initial-dom==solver", ok, "; ".join(problems[:6]))],
+                      extra_checks=[("initial-dom==daemon-placement", ok, "; ".join(problems[:6])),
+                                    ("no-old-daemon-overlay",
+                                     not (dom["overlayVisible"] and "daemon too old" in dom["overlayText"]),
+                                     f"overlay={dom['overlayText']!r}")],
                       shot_name="00-baseline", perf=perf_open)
 
     try:
@@ -792,6 +861,48 @@ def run_vdev(pw, args):
     return runner
 
 
+def run_sim_old(pw, args):
+    """DS-158: pre-DS-149 daemon simulation. STRIP_PLACEMENT_JS proxies the WS
+    and deletes `placement`/`placement_reason` from every snapshot/event, so the
+    page sees exactly what an old daemon would publish. Asserts: the "daemon
+    too old: needs DS-149 placement API" overlay stays up, no module group is
+    drawn, the slab still renders, and the off-deck strip lists every device."""
+    browser = launch_browser(pw)
+    page = browser.new_page(viewport={"width": 1680, "height": 1500})
+    page.add_init_script(INIT_SCRIPT)
+    page.add_init_script(STRIP_PLACEMENT_JS)
+    runner = Runner(page, VDEV_PORT, VDEV_TOKEN, SHOTS)
+    url = f"{WEBAPP}?token={VDEV_TOKEN}&port={VDEV_PORT}"
+    print(f"[ds158-sim-old] opening {url} with placement stripped at the WS boundary")
+    page.goto(url, wait_until="domcontentloaded")
+    dom = runner.wait_connected(require_mods=False)
+    page.evaluate("window.__nore = 1;")
+    time.sleep(1.0)  # a few render passes so the overlay/strip settle
+    dom = runner.snap()
+    st = api_state(VDEV_PORT, VDEV_TOKEN)
+    exp, orient, devs = expected_old_daemon(st)
+    ok, problems = dom_matches(dom, exp)
+    overlay_ok = (dom["overlayVisible"]
+                  and "daemon too old" in dom["overlayText"]
+                  and "DS-149" in dom["overlayText"])
+    no_mods = len(dom["mods"]) == 0
+    slab = page.evaluate("!!document.querySelector('#deck g.base')")
+    strip_lists_all = len(strip_entries(dom["offText"])) == len(exp)
+    runner.check_step("sim-old-daemon", "placement stripped (pre-DS-149 daemon sim)", dom, exp,
+                      extra_checks=[
+                          ("error-overlay-visible", overlay_ok,
+                           f"visible={dom['overlayVisible']} text={dom['overlayText']!r}"),
+                          ("no-modules-drawn", no_mods, f"mods={len(dom['mods'])}"),
+                          ("slab-rendered", bool(slab), f"g.base present={slab}"),
+                          ("strip-lists-all-devices", strip_lists_all,
+                           f"strip={dom['offText']!r} expected {len(exp)} entries"),
+                          ("dom==offdeck-only", ok, "; ".join(problems[:6])),
+                      ],
+                      shot_name="sim-old-daemon")
+    browser.close()
+    return runner
+
+
 def run_live(pw, args):
     """Read-only sanity pass against the live real deck (port 43541)."""
     browser = launch_browser(pw)
@@ -816,7 +927,7 @@ def run_live(pw, args):
          f"disconnected devices={disconnected} strip={dom['offText']!r}"),
     ]
     ok, problems = dom_matches(dom, exp)
-    extra.append(("dom==solver(live)", ok, "; ".join(problems[:6])))
+    extra.append(("dom==daemon-placement(live)", ok, "; ".join(problems[:6])))
     runner.check_step("live-43541", "read-only open vs live /devices", dom, exp,
                       extra_checks=extra, shot_name="live")
     browser.close()
@@ -826,7 +937,8 @@ def run_live(pw, args):
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--vdev-only", action="store_true")
+    ap.add_argument("--vdev-only", action="store_true",
+                    help="run only the private-vdev flows (DS-129 moves/stream/replug + DS-158 sim-old)")
     ap.add_argument("--live-only", action="store_true")
     ap.add_argument("--out", default=os.environ.get("DS129_OUT"))
     args = ap.parse_args()
@@ -836,6 +948,8 @@ def main():
     with sync_playwright() as pw:
         if not args.live_only:
             runners.append(("vdev", run_vdev(pw, args)))
+            # DS-158: the pre-DS-149 daemon simulation rides along with --vdev-only
+            runners.append(("sim-old", run_sim_old(pw, args)))
         if not args.vdev_only:
             runners.append(("live", run_live(pw, args)))
 

@@ -40,9 +40,13 @@ knobs at bottom-edge cells, reported 180 deg off on the live deck) are re-set
 to the invariant rotation. `cross_check` (run by --check) audits all 135
 entries against this invariant.
 
-Outputs (both kept in sync):
+Outputs (kept in sync):
   docs/discovery/salon-001/placement-matrix.json
-  clients/preview-web/placement-matrix.json
+  (DS-149) crates/ds-device/assets/placement-matrix.json, via --sync-crate
+
+DS-158: the preview webapp embeds NO copy anymore (placement is daemon-owned) —
+clients/preview-web/placement-matrix.json was deleted and is not a sync target;
+--check fails if it reappears.
 
 Run: python3 tools/gen_placement_matrix.py [--check]
   --check   validate only (cross-checks + DS-143 invariant audit), do not write
@@ -60,12 +64,14 @@ REPO = os.path.abspath(os.path.join(HERE, ".."))
 SALON = os.path.join(REPO, "docs", "discovery", "salon-001")
 MATRIX_PATHS = [
     os.path.join(SALON, "placement-matrix.json"),
-    os.path.join(REPO, "clients", "preview-web", "placement-matrix.json"),
 ]
 # DS-149: the ds-device crate embeds its own generated copy
 # (crates/ds-device/src/placement.rs includes it); --sync-crate writes it and
 # --check fails if any copy drifts from the generated matrix.
 CRATE_MATRIX_PATH = os.path.join(REPO, "crates", "ds-device", "assets", "placement-matrix.json")
+# DS-158: the preview webapp embeds no matrix copy anymore (daemon-owned
+# placement); --check fails if this stale file reappears.
+WEBAPP_MATRIX_PATH = os.path.join(REPO, "clients", "preview-web", "placement-matrix.json")
 
 BASE_MCU_SLOT = "1-4-4"  # crates/ds-device/src/slot.rs BASE_MCU_SLOT
 
@@ -443,6 +449,10 @@ def main(argv=None):
           "the arithmetic cells; DS-143: all entries satisfy the corner-indicator invariant")
     if args.check:
         want = json.dumps(matrix, indent=2, sort_keys=True) + "\n"
+        if os.path.exists(WEBAPP_MATRIX_PATH):
+            print("DRIFT: %s reappeared — the webapp embeds no matrix since DS-158; delete it"
+                  % WEBAPP_MATRIX_PATH)
+            return 1
         for path in MATRIX_PATHS[1:] + [CRATE_MATRIX_PATH]:
             if not os.path.exists(path):
                 print("DRIFT: %s is missing (run with --sync-crate)" % path)
@@ -451,7 +461,8 @@ def main(argv=None):
                 if f.read() != want:
                     print("DRIFT: %s differs from the generated matrix (re-run the generator)" % path)
                     return 1
-        print("sync check PASS: salon, webapp and crate copies match the generated matrix")
+        print("sync check PASS: salon and crate copies match the generated matrix "
+              "(webapp copy deleted in DS-158)")
         return 0
     paths = list(MATRIX_PATHS)
     if args.sync_crate:
