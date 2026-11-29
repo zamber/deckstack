@@ -32,6 +32,7 @@ top-level paths:
 /controls/knobs/<0-2>        {led: {mode, color, brightness}, value}
 /controls/faders/<0-4>       {led, value}
 /controls/rollers/<0-1>      {led, value}
+/controls/base/led           {mode, color, brightness}  — ONE zone, see "Base rim" below
 /bindings                    ARRAY of binding objects {id: "b0001", topic, when, allow_exec, steps}
 /bindings/<id>               one binding (S2: topics contain '/', so they are fields, not path segments)
 /plugins/<id>                {manifest, status, state, stats}
@@ -56,6 +57,21 @@ schema itself, not only by the write path: `/controls/keys` accepts exactly `"0"
 `/controls/faders` exactly `"0"`–`"4"`, `/controls/rollers` exactly `"0"`–`"1"`, and
 `/controls/dial` is a single control, not a map. `/streams` and `/telemetry/streams`
 accept only the target vocabulary `keys | dial | key:<0-14>`.
+
+**Base rim backlight is a single LED zone (DS-147).** `/controls/base/led` is one
+`{mode, color, brightness}` object (`schemas/state.json`: `"base": {"$ref":
+"#/$defs/ledControl"}`), not a map of zones, and no `/controls/base/led/zones` (or any
+other per-segment rim path) exists or will be added: the base MCU addresses its rim
+only as target 0 / index 0 (`02 2D 00 00 R G B 0`; index `FF` is rejected by the
+firmware), the official M0 SDK has no other LED command, and probing unknown commands
+is not done (`upstream/PROTOCOL.md:37-38,268`). The rim strip physically contains many
+LEDs — the firmware's own modes (`water`, `rainbow`, …) animate along it — and the
+base's feature reports `0x32`/`0x34` return a single byte, "one per light" (vs five on
+the faders) (`upstream/PROTOCOL.md:152,154`), which is why the daemon maps every
+`LedTarget` for the base to group 0 / index 0 (`mh-protocol` `m0_led_address`,
+re-exported by `crates/ds-protocol/src/lib.rs`). Consumers must render the rim as one
+uniform glow (preview does, DS-144) and must not expect per-segment control. Evidence:
+`docs/discovery/salon-001/verification-ds147.md`.
 
 **Identity across hot-plug (DS-112):** `/devices/<serial>` — serial read at connect
 (`upstream/crates/mh-device/src/hub.rs:241-245`), but the module **identity key is
