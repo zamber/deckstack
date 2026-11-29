@@ -57,6 +57,26 @@ impl StreamPusher {
         self.seq
     }
 
+    /// Reconnect the stream socket after a daemon restart / socket error: a fresh
+    /// connection, a fresh `stream-open` + credit re-handshake (the daemon's session and
+    /// credit budget live server-side per connection, so credits restart at 0 and the
+    /// first `stream-credit` grant re-arms the pusher). The producer `seq` keeps
+    /// counting up across reconnects.
+    pub fn reconnect(&mut self, stream_sock: &Path) -> Result<(), String> {
+        let writer = UnixStream::connect(stream_sock)
+            .map_err(|e| format!("reconnect {}: {e}", stream_sock.display()))?;
+        writer
+            .set_read_timeout(Some(IO_TIMEOUT))
+            .map_err(|e| e.to_string())?;
+        writer
+            .set_write_timeout(Some(IO_TIMEOUT))
+            .map_err(|e| e.to_string())?;
+        self.reader = BufReader::new(writer.try_clone().map_err(|e| e.to_string())?);
+        self.writer = writer;
+        self.credits = 0;
+        self.open() // stream-open + wait for the first stream-credit grant
+    }
+
     fn send_ctl(&mut self, v: &Value) -> Result<(), String> {
         self.writer
             .write_all(DSCTL_MAGIC)

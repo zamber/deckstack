@@ -1,0 +1,13 @@
+{
+  "socket": "/run/user/1000/deckstack/daemon.sock",
+  "stream_sock": "/run/user/1000/deckstack/stream.sock",
+  "token": "/run/user/1000/deckstack/token",
+  "targets": ["keys", "dial"],
+  "fps": 0,
+  "poll_ms": 100,
+  "layers": [
+    { "name": "vignette", "strength": 0.45, "density": 0.35 },
+    { "name": "scanline", "strength": 0.25, "density": 3.0 },
+    { "name": "ripple", "strength": 4.0, "speed": 1.2, "density": 4.0 }
+  ]
+}

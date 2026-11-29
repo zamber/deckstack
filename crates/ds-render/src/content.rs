@@ -14,7 +14,8 @@ pub enum Visual {
     Color(String),
     /// `{"kind":"file","path":"/abs"}` — decoded and fitted by the canvas.
     File(String),
-    /// `{"kind":"icon","value":"tabler:<name>"}` — prototype: drawn as a glyph box.
+    /// `{"kind":"icon","name":"tabler:<name>"}` (`schemas/state.json` `visual`) — drawn
+    /// as a glyph box standing in for the tabler icon.
     Icon(String),
     /// `{"kind":"text","value":"…","fg"?,"bg"?}`.
     Text {
@@ -36,7 +37,7 @@ impl Visual {
         Some(match kind {
             "color" => Visual::Color(v.get("value")?.as_str()?.to_string()),
             "file" => Visual::File(v.get("path")?.as_str()?.to_string()),
-            "icon" => Visual::Icon(v.get("value")?.as_str()?.to_string()),
+            "icon" => Visual::Icon(v.get("name")?.as_str()?.to_string()),
             "text" => Visual::Text {
                 value: v.get("value")?.as_str()?.to_string(),
                 fg: v.get("fg").and_then(Value::as_str).map(str::to_string),
@@ -138,7 +139,7 @@ mod tests {
             "panel": {"image": {"kind": "color", "value": "#101018"}},
             "keys": {
                 "0": {"image": {"kind": "color", "value": "#ff8800"}, "label": "Salon"},
-                "3": {"image": {"kind": "icon", "value": "tabler:bolt"}},
+                "3": {"image": {"kind": "icon", "name": "tabler:bolt"}},
                 "7": {"image": {"kind": "text", "value": "Hi", "fg": "#ffffff", "bg": "#000000"}},
                 "15": {"image": {"kind": "color", "value": "#ff0000"}}  // out of range: ignored
             },

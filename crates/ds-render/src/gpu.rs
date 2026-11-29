@@ -17,7 +17,9 @@ fn round_up_16(n: usize) -> usize {
     (n + 15) & !15
 }
 
-/// The uniform every layer gets each frame (WGSL `Frame`; the binding is rounded up to 64 B).
+/// The uniform every layer gets each frame (WGSL `Frame`; the binding is rounded up to
+/// 80 B — WGSL rounds uniform structs to a multiple of 16). Mirrors
+/// [`crate::layers::PRELUDE`] member-for-member.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub struct Frame {
@@ -25,10 +27,12 @@ pub struct Frame {
     pub time: f32,
     pub dt: f32,
     pub tint: [f32; 4],
+    pub color2: [f32; 4],
     pub strength: f32,
     pub speed: f32,
     pub density: f32,
     pub wind: f32,
+    pub angle: f32,
     pub seed: u32,
     pub pad: u32,
 }
@@ -81,10 +85,7 @@ pub struct ShaderLayer {
     pub src: wgpu::Buffer,
     pub dst: wgpu::Buffer,
     /// Layer parameters set per frame (config + time).
-    pub tint: [f32; 4],
-    pub strength: f32,
-    pub speed: f32,
-    pub density: f32,
+    pub params: layers::UniformParams,
     pub compile_ms: u128,
 }
 
@@ -165,10 +166,15 @@ impl ShaderLayer {
             }),
             src: mk(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST),
             dst: mk(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC),
-            tint: [1.0, 1.0, 1.0, 1.0],
-            strength: 0.0,
-            speed: 1.0,
-            density: 1.0,
+            params: layers::UniformParams {
+                tint: [1.0, 1.0, 1.0, 1.0],
+                color2: [0.0, 0.0, 0.0, 1.0],
+                strength: 0.0,
+                speed: 1.0,
+                density: 1.0,
+                wind: 0.0,
+                angle: 0.0,
+            },
             compile_ms,
         })
     }
@@ -246,20 +252,10 @@ impl GpuChain {
             .collect()
     }
 
-    /// Per-layer parameters from config (tint/strength/speed/density).
-    pub fn set_layer_params(
-        &mut self,
-        i: usize,
-        tint: [f32; 4],
-        strength: f32,
-        speed: f32,
-        density: f32,
-    ) {
+    /// Per-layer parameters from config.
+    pub fn set_layer_params(&mut self, i: usize, params: layers::UniformParams) {
         if let Some(l) = self.layers.get_mut(i) {
-            l.tint = tint;
-            l.strength = strength;
-            l.speed = speed;
-            l.density = density;
+            l.params = params;
         }
     }
 
@@ -294,11 +290,13 @@ impl GpuChain {
                 size: [self.w, self.h],
                 time,
                 dt,
-                tint: layer.tint,
-                strength: layer.strength,
-                speed: layer.speed,
-                density: layer.density,
-                wind: 0.0,
+                tint: layer.params.tint,
+                color2: layer.params.color2,
+                strength: layer.params.strength,
+                speed: layer.params.speed,
+                density: layer.params.density,
+                wind: layer.params.wind,
+                angle: layer.params.angle,
                 seed,
                 pad: 0,
             };
@@ -363,9 +361,17 @@ mod tests {
     #[test]
     fn frame_uniform_fits_the_wgsl_uniform_layout() {
         // WGSL rounds a uniform-address-space struct up to a multiple of 16 bytes;
-        // the Rust side must match member-for-member (56 B -> 64 B binding).
-        assert_eq!(std::mem::size_of::<Frame>(), 56);
-        assert_eq!(round_up_16(std::mem::size_of::<Frame>()), 64);
+        // the Rust side must match member-for-member (76 B -> 80 B binding).
+        assert_eq!(std::mem::size_of::<Frame>(), 76);
+        assert_eq!(round_up_16(std::mem::size_of::<Frame>()), 80);
+        // the WGSL prelude carries the same members in the same order
+        let prelude = layers::PRELUDE;
+        for member in [
+            "size", "time", "dt", "tint", "color2", "strength", "speed", "density", "wind",
+            "angle", "seed", "pad",
+        ] {
+            assert!(prelude.contains(member), "prelude missing {member}");
+        }
     }
 
     #[test]

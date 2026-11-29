@@ -364,6 +364,7 @@ fn content_state_flows_to_vdev_frames_and_preview_ws() {
         fps: 0,
         layers: vec![],
         poll_ms: 50,
+        config_file: None,
     };
     let mut renderer = Renderer::connect(&cfg).expect("renderer connect");
     assert!(renderer.tick(true).expect("tick"), "first tick pushes");
@@ -440,6 +441,115 @@ fn content_state_flows_to_vdev_frames_and_preview_ws() {
     drop(c);
     drop(renderer);
     daemon.stop();
+}
+
+/// DS-161 robustness: bad content never panics the renderer (the target keeps its last
+/// good frame on the device), and after a full daemon restart the renderer reconnects
+/// (control re-auth + stream credit re-handshake) and pushes again.
+#[test]
+fn bad_content_is_survived_and_daemon_restart_reconnects() {
+    let Some(_bin) = daemon_bin() else {
+        eprintln!("skip: target/debug/ds-daemon not built");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let vdev_sock = tmp.path().join("vdev.sock");
+    let _vdev = VdevServer::start(&vdev_sock, HubConfig::default()).unwrap();
+    let data_dir = tmp.path().join("data");
+    let mut daemon = DaemonChild::start(&data_dir, &format!("virtual:{}", vdev_sock.display()));
+    daemon.wait_ready(Duration::from_secs(15));
+
+    let cfg = RenderConfig {
+        socket: Some(data_dir.join("daemon.sock")),
+        stream_sock: Some(data_dir.join("stream.sock")),
+        token: Some(data_dir.join("token")),
+        targets: vec!["keys".to_string(), "dial".to_string()],
+        fps: 0,
+        layers: vec![ds_render::LayerConfig {
+            name: "vignette".into(),
+            strength: 0.5,
+            density: 0.4,
+            ..Default::default()
+        }],
+        poll_ms: 50,
+        config_file: None,
+    };
+    let mut renderer = Renderer::connect(&cfg).expect("renderer connect");
+    let mut c = connect_client(&data_dir);
+    set_value(
+        &mut c,
+        "/controls/keys/3/image",
+        json!({"kind": "color", "value": "#ff8800"}),
+    );
+    assert!(renderer.tick(true).expect("tick"), "first tick pushes");
+    let panel_line =
+        wait_for_frame(&vdev_sock, "panel", Duration::from_secs(10)).expect("panel frame");
+    let seq1 = frame_seq(&panel_line).expect("seq");
+
+    // bad content: an unreadable file visual + a broken icon name — must not panic,
+    // the frame still goes out (file falls back to a dark tile)
+    set_value(
+        &mut c,
+        "/controls/keys/3/image",
+        json!({"kind": "file", "path": "/nonexistent/nope.png"}),
+    );
+    set_value(&mut c, "/controls/keys/4/label", json!("x".repeat(32)));
+    assert!(
+        renderer.tick(false).expect("tick survives bad content"),
+        "bad content still pushes (fallback tile)"
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut seq2 = None;
+    while Instant::now() < deadline {
+        if let Ok(lines) = ds_vdev::ctl::request(&vdev_sock, "frames panel") {
+            if let Some(s) = lines.first().and_then(|l| frame_seq(l)) {
+                if s > seq1 {
+                    seq2 = Some(s);
+                    break;
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(seq2.is_some(), "frame advanced after bad content");
+
+    // daemon restart on the same data dir: the renderer reconnects (control + stream
+    // re-handshake) and the next tick lands on the vdev again
+    daemon.stop();
+    let mut daemon2 = DaemonChild::start(&data_dir, &format!("virtual:{}", vdev_sock.display()));
+    daemon2.wait_ready(Duration::from_secs(15));
+    let mut c2 = connect_client(&data_dir); // the old client c died with the daemon
+    set_value(
+        &mut c2,
+        "/controls/keys/3/image",
+        json!({"kind": "color", "value": "#00ff88"}),
+    );
+    renderer
+        .reconnect()
+        .expect("reconnect after daemon restart");
+    assert!(
+        renderer.tick(true).expect("tick after reconnect"),
+        "push after reconnect"
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut seq3 = None;
+    while Instant::now() < deadline {
+        if let Ok(lines) = ds_vdev::ctl::request(&vdev_sock, "frames panel") {
+            if let Some(s) = lines.first().and_then(|l| frame_seq(l)) {
+                if s > seq2.unwrap_or(0) {
+                    seq3 = Some(s);
+                    break;
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(seq3.is_some(), "frame advanced after reconnect+restart");
+
+    drop(c);
+    drop(c2);
+    drop(renderer);
+    daemon2.stop();
 }
 
 #[test]

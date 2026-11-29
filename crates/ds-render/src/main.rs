@@ -6,7 +6,9 @@
 //!
 //! Defaults: socket = the daemon's default control socket, stream socket / token next
 //! to it, config = `render.json` next to them. With no `--once`/`--bench` it runs until
-//! SIGTERM, pushing frames on content change (or at `fps` when configured).
+//! SIGTERM, pushing frames on content change (or at `fps` when configured), reconnecting
+//! to the daemon with a backoff loop when the connection drops (DS-161) and hot-reloading
+//! `render.json` when it changes on disk.
 
 use ds_render::{bench, render::RenderConfig, Renderer};
 use std::path::PathBuf;
@@ -154,13 +156,48 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    let mut renderer = match Renderer::connect(&cfg) {
-        Ok(r) => r,
-        Err(e) => {
+    if args.once {
+        // one-shot mode fails fast (tests, cron-style runs)
+        let mut renderer = match Renderer::connect(&cfg) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("ds-render: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        log_connected(&cfg, &renderer);
+        if let Err(e) = renderer.tick(true) {
             eprintln!("ds-render: {e}");
             return ExitCode::FAILURE;
         }
-    };
+        return ExitCode::SUCCESS;
+    }
+
+    // service mode: retry the connect/run loop forever with backoff (DS-161) — the
+    // daemon may not be up yet when a systemd unit starts before deckstack.service
+    let mut backoff = ds_render::render::RECONNECT_MIN;
+    loop {
+        match Renderer::connect(&cfg) {
+            Ok(mut renderer) => {
+                log_connected(&cfg, &renderer);
+                backoff = ds_render::render::RECONNECT_MIN;
+                match renderer.run(args.duration.map(Duration::from_secs)) {
+                    Ok(()) => return ExitCode::SUCCESS,
+                    Err(e) => {
+                        eprintln!("ds-render: run ended: {e}; retrying in {backoff:?}");
+                    }
+                }
+            }
+            Err(e) => {
+                eprintln!("ds-render: connect failed: {e}; retrying in {backoff:?}");
+            }
+        }
+        std::thread::sleep(backoff);
+        backoff = (backoff * 2).min(ds_render::render::RECONNECT_MAX);
+    }
+}
+
+fn log_connected(cfg: &ds_render::render::RenderConfig, renderer: &Renderer) {
     eprintln!(
         "[ds-render] v{} connected to {} (gpu: {})",
         ds_render::version(),
@@ -168,16 +205,6 @@ fn main() -> ExitCode {
         renderer
             .gpu_info
             .clone()
-            .unwrap_or_else(|| "off (CPU canvas)".into())
+            .unwrap_or_else(|| "off (CPU canvas + CPU layers)".into())
     );
-    let result = if args.once {
-        renderer.tick(true).map(|_| ())
-    } else {
-        renderer.run(args.duration.map(Duration::from_secs))
-    };
-    if let Err(e) = result {
-        eprintln!("ds-render: {e}");
-        return ExitCode::FAILURE;
-    }
-    ExitCode::SUCCESS
 }

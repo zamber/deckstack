@@ -1,0 +1,42 @@
+# Example systemd USER unit for ds-render (DS-161).
+# Install:
+#   cargo install --path crates/ds-render --locked        # or: cargo build --release && cp target/release/ds-render ~/.local/bin/
+#   mkdir -p ~/.config/systemd/user ~/.config/deckstack
+#   cp crates/ds-render/ds-render.service.example ~/.config/systemd/user/ds-render.service
+#   cp crates/ds-render/render.json.example ~/.config/deckstack/render.json   # edit paths to your daemon's data dir
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now ds-render.service
+#
+# Run after the daemon: the unit orders itself after deckstack.service when that unit
+# exists (the renderer also retries on its own, so a race at boot is harmless).
+# Logs:   journalctl --user -u ds-render -f
+# Force CPU-only rendering: set DS_RENDER_NO_GPU=1 in Environment= below (or in
+# ~/.config/systemd/user/ds-render.service.d/override.conf).
+
+[Unit]
+Description=ds-render — deckstack GPU/CPU renderer peer (content state -> frames on the daemon stream socket)
+Documentation=https://deckstack.dev/contracts/streaming
+After=deckstack.service
+# Do not hard-require the daemon unit: ds-render reconnects with backoff on its own.
+Wants=deckstack.service
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/ds-render --config %h/.config/deckstack/render.json
+# All paths come from render.json; defaults resolve next to the daemon socket.
+# Environment=DS_RENDER_NO_GPU=1        # CPU canvas + CPU layer approximations only
+Restart=on-failure
+RestartSec=2s
+# Bounded backoff inside ds-render too (500 ms .. 30 s); systemd adds its own cap.
+StartLimitIntervalSec=60
+StartLimitBurst=10
+# A peer process: no device access beyond the daemon's Unix sockets — no
+# SupplementaryGroups, no /dev access beyond what the user already has.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=%h/.config/deckstack %t/deckstack
+ProtectHome=read-only
+
+[Install]
+WantedBy=default.target
