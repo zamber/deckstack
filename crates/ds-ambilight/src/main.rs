@@ -169,6 +169,10 @@ async fn main() {
         }
     };
     let writer = pipeline.writer();
+    // DS-183: the writer's control socket auto-reconnects after a daemon restart
+    // (close + connect + hello + auth + resubscribe, retry the failed op once, then
+    // back off 2 s..30 s; one warn per outage; 30 s watchdog on the last ok round-trip).
+    writer.set_reconnect_ctx(args.socket.clone(), args.token_file.clone());
     let drain = tokio::spawn(writer.clone().run_drain_loop(cfg.writer_hz));
     log_info!(
         "ds-ambilight {} starting: source={:?} poll={}Hz writer={}Hz targets={:?} write_cap={}/s",

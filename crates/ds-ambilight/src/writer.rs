@@ -10,11 +10,42 @@
 
 use crate::color::{hex, Rgb};
 use crate::config::{is_backlight_path, is_led_path};
-use crate::{log_debug, log_warn};
+use crate::{log_debug, log_info, log_warn};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+/// DS-183: watchdog — if the last successful control round-trip is older than this,
+/// the next drain proactively reconnects instead of waiting for a write to fail.
+const WATCHDOG: Duration = Duration::from_secs(30);
+/// DS-183: backoff after a failed reconnect+retry: 2 s, doubling to 30 s max.
+const BACKOFF_MIN: Duration = Duration::from_secs(2);
+const BACKOFF_MAX: Duration = Duration::from_secs(30);
+
+/// DS-183 reconnect context for the control-socket client: where to reconnect to,
+/// what to re-auth with, which subscriptions to re-establish, and the outage state
+/// (one warn per outage, backoff window, last-ok instant for the watchdog).
+struct ReconnectCtx {
+    socket: PathBuf,
+    token_file: PathBuf,
+    subscriptions: Vec<String>,
+    last_ok: Option<Instant>,
+    backoff: Duration,
+    backoff_until: Option<Instant>,
+    /// true while an outage warn is active (logged once per outage, not per tick)
+    outage: bool,
+}
+
+/// io-like client errors (broken pipe / reset / closed / unreachable) — the only ones
+/// that justify a reconnect+retry; server errors (E_CONFLICT…) are returned as-is.
+fn is_io_like(e: &ds_client::ClientError) -> bool {
+    matches!(
+        e,
+        ds_client::ClientError::Protocol(_) | ds_client::ClientError::Unreachable { .. }
+    )
+}
 
 /// One drained frame: the LED offers plus the screen-backlight values.
 #[derive(Debug, Clone)]
@@ -38,6 +69,8 @@ struct WriterInner {
     slot: Option<FramePlan>,
     last: HashMap<String, Value>,
     client: ds_client::Client,
+    /// DS-183: reconnect context (set from main via [`LedWriter::set_reconnect_ctx`]).
+    reconnect: Option<ReconnectCtx>,
     change_threshold: u8,
     min_led_brightness: u8,
     min_screen_brightness: u8,
@@ -99,6 +132,152 @@ fn value_changed(prev: &Value, new: &Value, threshold: u8) -> bool {
     }
 }
 
+/// DS-183 resilience methods on the writer's inner state.
+impl WriterInner {
+    /// Fresh `hello` + `auth` connection to the daemon control socket.
+    fn connect_auth(socket: &Path, token_file: &Path) -> Result<ds_client::Client, String> {
+        let mut c = ds_client::Client::connect(socket).map_err(|e| e.to_string())?;
+        c.hello("ds-ambilight/0.1.0").map_err(|e| e.to_string())?;
+        c.authenticate_token_file(Some(token_file))
+            .map_err(|e| e.to_string())?;
+        Ok(c)
+    }
+
+    /// Drop the current (dead) client and open a fresh one: connect + hello + auth +
+    /// re-establish every registered subscription. Updates `last_ok`.
+    fn do_reconnect(&mut self) -> Result<(), String> {
+        let (socket, token_file, subs) = match &self.reconnect {
+            Some(rc) => (
+                rc.socket.clone(),
+                rc.token_file.clone(),
+                rc.subscriptions.clone(),
+            ),
+            None => return Err("no reconnect context".into()),
+        };
+        let mut c = Self::connect_auth(&socket, &token_file)?;
+        for s in &subs {
+            c.subscribe(s, None).map_err(|e| e.to_string())?;
+        }
+        self.client = c;
+        if let Some(rc) = &mut self.reconnect {
+            rc.last_ok = Some(Instant::now());
+        }
+        Ok(())
+    }
+
+    fn in_backoff(&self) -> bool {
+        self.reconnect
+            .as_ref()
+            .and_then(|r| r.backoff_until)
+            .is_some_and(|t| Instant::now() < t)
+    }
+
+    /// One warn per outage (DS-179 per-target dedup style; storm rules).
+    fn enter_outage(&mut self, e: &str) {
+        if let Some(rc) = &mut self.reconnect {
+            if !rc.outage {
+                log_warn!(
+                    "ds-antilight: control socket lost ({e}); reconnecting + retrying once, then backing off 2s..30s"
+                );
+                rc.outage = true;
+            }
+        }
+    }
+
+    /// Record a successful round-trip: reset backoff, clear the outage (one info).
+    fn note_ok(&mut self) {
+        if let Some(rc) = &mut self.reconnect {
+            rc.last_ok = Some(Instant::now());
+            rc.backoff = BACKOFF_MIN;
+            rc.backoff_until = None;
+            if rc.outage {
+                log_info!("ds-antilight: control socket reconnected (hello+auth+resubscribe ok)");
+                rc.outage = false;
+            }
+        }
+    }
+
+    /// After a failed reconnect+retry: back off (2 s doubling to 30 s); while the
+    /// backoff window is active, calls return early WITHOUT logging (no warn storm).
+    fn enter_backoff(&mut self, e: &str) {
+        if let Some(rc) = &mut self.reconnect {
+            rc.backoff = std::cmp::min(rc.backoff.saturating_mul(2), BACKOFF_MAX);
+            rc.backoff_until = Some(Instant::now() + rc.backoff);
+            log_debug!(
+                "ds-antilight: reconnect retry failed ({e}); backing off {:?}",
+                rc.backoff
+            );
+        }
+    }
+
+    /// DS-183 watchdog: if the last successful control round-trip is older than
+    /// [`WATCHDOG`], proactively reconnect. Cheap when fresh (no I/O).
+    fn watchdog(&mut self) {
+        if self.reconnect.is_none() || self.in_backoff() {
+            return;
+        }
+        let stale = self
+            .reconnect
+            .as_ref()
+            .and_then(|r| r.last_ok)
+            .is_none_or(|t| t.elapsed() > WATCHDOG);
+        if stale {
+            if let Err(e) = self.do_reconnect() {
+                self.enter_outage(&e);
+                self.enter_backoff(&e);
+            } else {
+                self.note_ok();
+            }
+        }
+    }
+
+    /// Run one control-plane op with DS-183 resilience: on an io-like error, close the
+    /// connection, reconnect (hello+auth+resubscribe) and retry the op ONCE; if that
+    /// fails too, back off (2 s doubling to 30 s) and report. Server-side errors are
+    /// returned without a reconnect.
+    fn control_call(
+        &mut self,
+        mut f: impl FnMut(&mut ds_client::Client) -> Result<Value, ds_client::ClientError>,
+    ) -> Result<Value, String> {
+        self.watchdog();
+        if self.in_backoff() {
+            return Err("control socket in backoff".into());
+        }
+        match f(&mut self.client) {
+            Ok(v) => {
+                self.note_ok();
+                Ok(v)
+            }
+            Err(e) if is_io_like(&e) => {
+                let msg = e.to_string();
+                self.enter_outage(&msg);
+                if self.reconnect.is_some() {
+                    match self.do_reconnect() {
+                        Ok(()) => match f(&mut self.client) {
+                            Ok(v) => {
+                                self.note_ok();
+                                Ok(v)
+                            }
+                            Err(e2) => {
+                                let m = e2.to_string();
+                                self.enter_backoff(&m);
+                                Err(format!("retry after reconnect failed: {m}"))
+                            }
+                        },
+                        Err(re) => {
+                            self.enter_backoff(&re);
+                            Err(format!("reconnect failed: {re}"))
+                        }
+                    }
+                } else {
+                    Err(msg)
+                }
+            }
+            Err(e) => Err(e.to_string()),
+        }
+    }
+}
+
 impl LedWriter {
     /// Wrap an already-connected, authenticated control-plane client.
     #[allow(clippy::too_many_arguments)]
@@ -116,6 +295,7 @@ impl LedWriter {
                 slot: None,
                 last: HashMap::new(),
                 client,
+                reconnect: None,
                 change_threshold,
                 min_led_brightness,
                 min_screen_brightness,
@@ -128,6 +308,32 @@ impl LedWriter {
                 skipped: 0,
                 dropped: 0,
             })),
+        }
+    }
+
+    /// DS-183: give the writer the context needed to reconnect its control socket
+    /// after a daemon restart: socket path + token file. Without this the writer
+    /// keeps a dead client forever (the observed broken-pipe warn loop).
+    pub fn set_reconnect_ctx(&self, socket: PathBuf, token_file: PathBuf) {
+        let mut i = self.inner.lock().unwrap();
+        i.reconnect = Some(ReconnectCtx {
+            socket,
+            token_file,
+            subscriptions: Vec::new(),
+            last_ok: Some(Instant::now()),
+            backoff: BACKOFF_MIN,
+            backoff_until: None,
+            outage: false,
+        });
+    }
+
+    /// DS-183: subscriptions to re-establish after every reconnect (the writer itself
+    /// holds none today; the placement client owns `/devices` + `/deck/device/*` on
+    /// its own connection and resubscribes in its watcher loop).
+    pub fn resubscribe(&self, paths: &[String]) {
+        let mut i = self.inner.lock().unwrap();
+        if let Some(rc) = &mut i.reconnect {
+            rc.subscriptions = paths.to_vec();
         }
     }
 
@@ -162,6 +368,9 @@ impl LedWriter {
     /// the next drain (the python `ColourWriter` behaves the same way).
     pub fn drain_once(&self) -> Result<usize, String> {
         let mut inner = self.inner.lock().unwrap();
+        // DS-183 watchdog runs on every tick, even with an empty slot: a control
+        // connection idle/stale longer than WATCHDOG is proactively re-established.
+        inner.watchdog();
         let Some(plan) = inner.slot.take() else {
             return Ok(0);
         };
@@ -249,11 +458,18 @@ impl LedWriter {
         if ops.is_empty() {
             return Ok(0);
         }
-        // one transaction per drained frame
-        let resp = match inner.client.set(json!(ops), None) {
+        // one transaction per drained frame — DS-183: io errors reconnect
+        // (hello+auth+resubscribe) and retry ONCE, then back off; the outage warn is
+        // logged once per outage inside control_call (no journal spam on restart)
+        let ops_json = json!(ops);
+        let resp = match inner.control_call(|c| c.set(ops_json.clone(), None)) {
             Ok(r) => r,
             Err(e) => {
-                log_warn!("ds-ambilight: set failed: {e}");
+                if inner.reconnect.is_some() {
+                    log_debug!("ds-ambilight: set failed (handled by reconnect/backoff): {e}");
+                } else {
+                    log_warn!("ds-ambilight: set failed: {e}");
+                }
                 return Err(format!("set failed: {e}"));
             }
         };
@@ -306,6 +522,32 @@ impl LedWriter {
     }
 }
 
+impl LedWriter {
+    /// Test-only: (outage warn active, in backoff, backoff remaining).
+    #[cfg(test)]
+    pub(crate) fn reconnect_debug(&self) -> (bool, bool, Option<Duration>) {
+        let i = self.inner.lock().unwrap();
+        match &i.reconnect {
+            Some(rc) => (
+                rc.outage,
+                i.in_backoff(),
+                rc.backoff_until
+                    .map(|t| t.saturating_duration_since(Instant::now())),
+            ),
+            None => (false, false, None),
+        }
+    }
+
+    /// Test-only: make the watchdog consider the connection stale (last_ok = None).
+    #[cfg(test)]
+    pub(crate) fn force_stale(&self) {
+        let mut i = self.inner.lock().unwrap();
+        if let Some(rc) = &mut i.reconnect {
+            rc.last_ok = None;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -323,5 +565,376 @@ mod tests {
             c.starts_with('#') && c.len() == 7 && c[1..].chars().all(|ch| ch.is_ascii_hexdigit())
         );
         assert!((0..=100).contains(&v["brightness"].as_u64().unwrap()));
+    }
+
+    // ---- DS-183: control-socket auto-reconnect ---------------------------------
+
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::sync::atomic::{AtomicUsize, Ordering as AOrd};
+
+    /// What the fake daemon recorded.
+    #[derive(Default, Debug)]
+    struct FakeStats {
+        accepts: AtomicUsize,
+        auths: AtomicUsize,
+        subs: AtomicUsize,
+        sets_ok: AtomicUsize,
+        dropped_set: AtomicUsize,
+    }
+
+    /// A fake daemon control socket. `drop_first_set` closes the FIRST connection
+    /// when a `set` arrives (no reply) — simulating a daemon restart mid-flight.
+    /// Every later connection answers hello/auth/subscribe/set normally.
+    struct FakeDaemon {
+        sock: std::path::PathBuf,
+        stats: Arc<FakeStats>,
+        stop: Arc<AtomicUsize>,
+        handle: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl FakeDaemon {
+        fn start(dir: &std::path::Path, drop_first_set: bool) -> Self {
+            let sock = dir.join("daemon.sock");
+            std::fs::write(
+                dir.join("token"),
+                "faketoken0123456789abcdef0123456789abcdef0123456789abcdef0123456789\n",
+            )
+            .unwrap();
+            let listener = UnixListener::bind(&sock).unwrap();
+            let stats = Arc::new(FakeStats::default());
+            let stop = Arc::new(AtomicUsize::new(0));
+            let (st2, dr) = (stats.clone(), drop_first_set);
+            let stop2 = stop.clone();
+            let handle = std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    if stop2.load(AOrd::Acquire) == 1 {
+                        break;
+                    }
+                    let Ok(stream) = stream else { continue };
+                    st2.accepts.fetch_add(1, AOrd::Relaxed);
+                    let st = st2.clone();
+                    // one handler thread per connection; the drop-once flag is atomic
+                    // so exactly the FIRST set on the FIRST connection is dropped
+                    std::thread::spawn(move || {
+                        handle_conn(stream, st, dr);
+                    });
+                }
+            });
+            Self {
+                sock,
+                stats,
+                stop,
+                handle: Some(handle),
+            }
+        }
+
+        fn client(&self) -> ds_client::Client {
+            let mut c = ds_client::Client::connect(&self.sock).expect("connect");
+            c.hello("ds-ambilight-test").expect("hello");
+            c.authenticate_token_file(Some(&self.sock.parent().unwrap().join("token")))
+                .expect("auth");
+            c
+        }
+    }
+
+    impl Drop for FakeDaemon {
+        fn drop(&mut self) {
+            self.stop.store(1, AOrd::Release);
+            let _ = UnixStream::connect(&self.sock); // wake the accept loop
+            if let Some(h) = self.handle.take() {
+                let _ = h.join();
+            }
+        }
+    }
+
+    fn handle_conn(mut stream: UnixStream, st: Arc<FakeStats>, drop_first_set: bool) {
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut line = String::new();
+        loop {
+            line.clear();
+            if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                return; // peer gone
+            }
+            let Ok(req) = serde_json::from_str::<Value>(line.trim()) else {
+                return;
+            };
+            let id = req.get("id").cloned().unwrap_or(Value::Null);
+            let op = req.get("op").and_then(Value::as_str).unwrap_or("");
+            let reply = |stream: &mut UnixStream, v: Value| {
+                let _ = stream
+                    .write_all(format!("{}\n", serde_json::to_string(&v).unwrap()).as_bytes());
+                let _ = stream.flush();
+            };
+            match op {
+                "hello" => reply(
+                    &mut stream,
+                    json!({"id": id, "ok": true, "result": {"op":"welcome","protocol":1,"rev":0,"server":"fake/1.0"}}),
+                ),
+                "auth" => {
+                    st.auths.fetch_add(1, AOrd::Relaxed);
+                    reply(
+                        &mut stream,
+                        json!({"id": id, "ok": true, "result": {"scope":"admin"}}),
+                    );
+                }
+                "subscribe" => {
+                    st.subs.fetch_add(1, AOrd::Relaxed);
+                    reply(
+                        &mut stream,
+                        json!({"id": id, "ok": true, "result": {"id": 1, "subscribed": req.get("path").cloned().unwrap_or(Value::Null)}}),
+                    );
+                }
+                "set" => {
+                    if drop_first_set && st.dropped_set.swap(1, AOrd::Relaxed) == 0 {
+                        return; // close without replying: the daemon "restarted"
+                    }
+                    st.sets_ok.fetch_add(1, AOrd::Relaxed);
+                    reply(&mut stream, json!({"id": id, "ok": true, "rev": 1}));
+                }
+                "get" => reply(
+                    &mut stream,
+                    json!({"id": id, "ok": true, "result": {"path": "/x", "value": {}}}),
+                ),
+                "ping" => reply(
+                    &mut stream,
+                    json!({"id": id, "ok": true, "result": {"pong": true}}),
+                ),
+                _ => reply(&mut stream, json!({"id": id, "ok": true, "result": {}})),
+            }
+        }
+    }
+
+    fn test_writer(client: ds_client::Client, sock: &std::path::Path) -> LedWriter {
+        let w = LedWriter::new(client, 0, 4, 15, vec![], 8, 100);
+        w.set_reconnect_ctx(sock.to_path_buf(), sock.parent().unwrap().join("token"));
+        w.resubscribe(&["/devices".to_string(), "/deck/device/*".to_string()]);
+        w
+    }
+
+    fn plan(color: Rgb) -> FramePlan {
+        FramePlan {
+            leds: vec![("/controls/base/led".to_string(), color, 80)],
+            backlights: vec![],
+            screen_brightness: 50,
+        }
+    }
+
+    #[test]
+    fn ds183_reconnects_reauths_resubscribes_and_retries_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = FakeDaemon::start(tmp.path(), true); // drop the first set
+        let w = test_writer(fake.client(), &fake.sock);
+
+        // first drain: the set hits the dropped connection -> reconnect -> retry once
+        w.offer(plan(Rgb(255, 0, 0)));
+        let n = w
+            .drain_once()
+            .expect("drain must succeed after reconnect+retry");
+        assert_eq!(n, 1, "the retried set must land");
+
+        let accepts = fake.stats.accepts.load(AOrd::Relaxed);
+        let auths = fake.stats.auths.load(AOrd::Relaxed);
+        let subs = fake.stats.subs.load(AOrd::Relaxed);
+        let sets = fake.stats.sets_ok.load(AOrd::Relaxed);
+        assert_eq!(accepts, 2, "original conn + one reconnect, got {accepts}");
+        assert_eq!(auths, 2, "re-authenticated on the new conn");
+        assert_eq!(subs, 2, "both subscriptions re-established (2 paths)");
+        assert_eq!(sets, 1, "the set succeeded exactly once (on the retry)");
+        assert!(!w.reconnect_debug().0, "outage cleared after recovery");
+
+        // steady state: a second, different write goes through on the healthy conn
+        w.offer(plan(Rgb(0, 255, 0)));
+        assert_eq!(w.drain_once().unwrap(), 1);
+        assert_eq!(
+            fake.stats.accepts.load(AOrd::Relaxed),
+            2,
+            "no extra reconnect"
+        );
+    }
+
+    #[test]
+    fn ds183_backs_off_when_the_daemon_stays_down() {
+        let tmp = tempfile::tempdir().unwrap();
+        // server that accepts and immediately closes every connection
+        let sock = tmp.path().join("daemon.sock");
+        std::fs::write(
+            tmp.path().join("token"),
+            "faketoken0123456789abcdef0123456789abcdef0123456789abcdef0123456789\n",
+        )
+        .unwrap();
+        let listener = UnixListener::bind(&sock).unwrap();
+        let stop = Arc::new(AtomicUsize::new(0));
+        let stop2 = stop.clone();
+        let h = std::thread::spawn(move || {
+            for s in listener.incoming() {
+                if stop2.load(AOrd::Acquire) == 1 {
+                    break;
+                }
+                drop(s); // close instantly
+            }
+        });
+
+        let w = test_writer(fake_client(&sock), &sock);
+        w.offer(plan(Rgb(1, 2, 3)));
+        let r1 = w.drain_once();
+        assert!(r1.is_err(), "set must fail while the daemon is down");
+        let (outage, in_backoff, remaining) = w.reconnect_debug();
+        assert!(outage, "one outage warn active");
+        assert!(in_backoff, "backoff engaged after the failed retry");
+        assert!(remaining.is_some_and(|d| d <= BACKOFF_MAX && d > Duration::ZERO));
+        // while backing off, further drains fail fast without touching the socket
+        w.offer(plan(Rgb(4, 5, 6)));
+        assert!(w.drain_once().is_err());
+        stop.store(1, AOrd::Release);
+        let _ = UnixStream::connect(&sock);
+        let _ = h.join();
+    }
+
+    fn fake_client(sock: &std::path::Path) -> ds_client::Client {
+        // the server drops us on hello, so build the client struct via a real
+        // connect and ignore the handshake result — the writer only needs the
+        // (doomed) connection object to start from
+        match ds_client::Client::connect(sock) {
+            Ok(mut c) => {
+                let _ = c.hello("ds-ambilight-test");
+                let _ = c.authenticate_token_file(Some(&sock.parent().unwrap().join("token")));
+                c
+            }
+            Err(e) => panic!("connect: {e}"),
+        }
+    }
+
+    #[test]
+    fn ds183_watchdog_proactively_reconnects_a_stale_connection() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = FakeDaemon::start(tmp.path(), false); // healthy server
+        let w = test_writer(fake.client(), &fake.sock);
+        assert_eq!(fake.stats.accepts.load(AOrd::Relaxed), 1);
+
+        w.force_stale(); // last ok round-trip "older than 30 s"
+        assert_eq!(w.drain_once().unwrap(), 0, "empty slot: nothing to write");
+        assert_eq!(
+            fake.stats.accepts.load(AOrd::Relaxed),
+            2,
+            "watchdog proactively reconnected"
+        );
+        assert_eq!(fake.stats.auths.load(AOrd::Relaxed), 2, "re-authed");
+        assert_eq!(fake.stats.subs.load(AOrd::Relaxed), 2, "resubscribed");
+    }
+
+    /// Full DS-183 scenario on a private stack: boot a private ds-vdev + a real
+    /// ds-daemon child, write through the writer, KILL the daemon (restart scenario),
+    /// boot a new daemon on the same data dir, and assert the next drain reconnects
+    /// and succeeds — no process restart of the helper.
+    #[test]
+    fn ds183_survives_a_real_daemon_restart_on_private_vdev() {
+        use std::process::{Command, Stdio};
+        let tmp = tempfile::tempdir().unwrap();
+        let vdev_sock = tmp.path().join("vdev.sock");
+        let _vdev =
+            ds_vdev::VdevServer::start(&vdev_sock, ds_vdev::HubConfig::default()).expect("vdev");
+        let data = tmp.path().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let bin = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/debug/ds-daemon")
+            .canonicalize()
+            .expect("target/debug/ds-daemon must exist (cargo build -p ds-daemon)");
+
+        fn spawn_daemon(bin: &Path, data: &Path, dev: &str) -> std::process::Child {
+            Command::new(bin)
+                .args([
+                    "run",
+                    "--device",
+                    dev,
+                    "--data-dir",
+                    &data.display().to_string(),
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("spawn ds-daemon")
+        }
+
+        fn wait_ready(data: &Path, secs: u64) {
+            let sock = data.join("daemon.sock");
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(secs) {
+                if sock.exists() {
+                    if let Ok(mut c) = ds_client::Client::connect(&sock) {
+                        if c.hello("t").is_ok()
+                            && c.authenticate_token_file(Some(&data.join("token"))).is_ok()
+                            && c.ping().is_ok()
+                        {
+                            return;
+                        }
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            panic!("daemon did not become ready");
+        }
+
+        let dev = format!("virtual:{}", vdev_sock.display());
+        let mut daemon = spawn_daemon(&bin, &data, &dev);
+        wait_ready(&data, 20);
+
+        let sock = data.join("daemon.sock");
+        let token = data.join("token");
+        let client = {
+            let mut c = ds_client::Client::connect(&sock).unwrap();
+            c.hello("ds-antilight-itest").unwrap();
+            c.authenticate_token_file(Some(&token)).unwrap();
+            c
+        };
+        let w = LedWriter::new(client, 0, 4, 15, vec![], 8, 100);
+        w.set_reconnect_ctx(sock.clone(), token.clone());
+
+        // 1) healthy write lands
+        w.offer(plan(Rgb(255, 0, 0)));
+        assert_eq!(w.drain_once().unwrap(), 1);
+        let mut check = ds_client::Client::connect(&sock).unwrap();
+        check.hello("t").unwrap();
+        check.authenticate_token_file(Some(&token)).unwrap();
+        let v = check
+            .get("/controls/base/led", None)
+            .unwrap()
+            .get("result")
+            .and_then(|r| r.get("value"))
+            .cloned()
+            .unwrap();
+        assert_eq!(v["color"], "#ff0000", "red landed before the restart: {v}");
+
+        // 2) daemon restart (the DS-183 scenario): kill + respawn on the same data dir
+        let _ = daemon.kill();
+        let _ = daemon.wait();
+        let mut daemon2 = spawn_daemon(&bin, &data, &dev);
+        wait_ready(&data, 20);
+
+        // 3) the helper's next drain must reconnect and succeed without any restart
+        w.offer(plan(Rgb(0, 0, 255)));
+        let n = w
+            .drain_once()
+            .expect("drain after daemon restart must reconnect+retry");
+        assert_eq!(n, 1);
+
+        let mut check2 = ds_client::Client::connect(&sock).unwrap();
+        check2.hello("t").unwrap();
+        check2.authenticate_token_file(Some(&token)).unwrap();
+        let v2 = check2
+            .get("/controls/base/led", None)
+            .unwrap()
+            .get("result")
+            .and_then(|r| r.get("value"))
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            v2["color"], "#0000ff",
+            "blue landed after the restart: {v2}"
+        );
+
+        let _ = daemon2.kill();
+        let _ = daemon2.wait();
     }
 }

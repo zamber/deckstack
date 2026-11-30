@@ -12,7 +12,7 @@
 //! changes slot, an orientation event transposes the grid deck-wide, a replug drops
 //! the serial to `disconnected` and the reconnecting one takes the cell.
 
-use crate::{log_debug, log_info};
+use crate::{log_debug, log_info, log_warn};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::Path;
@@ -261,20 +261,45 @@ fn watcher_loop(
     ready_tx: mpsc::Sender<()>,
     stop: Arc<AtomicBool>,
 ) {
+    // DS-183: one warn per outage (not per retry); the loop already reconnects and
+    // re-subscribes /deck/device/* + watch("/devices") after every drop.
+    let mut outage = false;
     loop {
         if stop.load(Ordering::Acquire) {
             return;
         }
         let mut client = match connect(socket, token_file) {
-            Ok(c) => c,
-            Err(_) => {
+            Ok(c) => {
+                if outage {
+                    log_info!(
+                        "ds-antilight: placement watcher reconnected (hello+auth+resubscribe ok)"
+                    );
+                    outage = false;
+                }
+                c
+            }
+            Err(e) => {
+                if !outage {
+                    log_warn!(
+                        "ds-antilight: placement watcher: control socket unavailable ({e}); retrying with backoff"
+                    );
+                    outage = true;
+                }
                 std::thread::sleep(Duration::from_millis(300));
                 continue;
             }
         };
-        if client.subscribe("/deck/device/*", None).is_err() {
+        if let Err(e) = client.subscribe("/deck/device/*", None) {
+            if !outage {
+                log_warn!("ds-antilight: placement watcher: subscribe failed ({e}); reconnecting");
+                outage = true;
+            }
             std::thread::sleep(Duration::from_millis(300));
             continue;
+        }
+        if outage {
+            log_info!("ds-antilight: placement watcher reconnected (hello+auth+resubscribe ok)");
+            outage = false;
         }
         // signal "subscribed" so the pooler resyncs once AFTER this point (no event
         // between the initial snapshot and now can be missed)
@@ -285,6 +310,14 @@ fn watcher_loop(
         });
         if r.is_err() && !stop.load(Ordering::Acquire) {
             // connection dropped (e.g. daemon restart / replug storm): reconnect
+            // (resubscribes happen at the top of the next iteration)
+            if !outage {
+                log_warn!(
+                    "ds-antilight: placement watcher: connection lost ({:?}); reconnecting",
+                    r.err()
+                );
+                outage = true;
+            }
             std::thread::sleep(Duration::from_millis(300));
         }
     }
