@@ -185,6 +185,17 @@ struct CachedFrame {
     jpeg: Vec<u8>,
 }
 
+/// Identity of a file visual: `path` + mtime + length (the cache key of
+/// [`PreviewServer::frame_from_file`] and the DS-180 staleness key of the `frame` op).
+fn file_identity(path: &str) -> String {
+    let md = std::fs::metadata(path).ok();
+    format!(
+        "file:{path}|mtime={:?}|len={}",
+        md.as_ref().and_then(|m| m.modified().ok()),
+        md.as_ref().map(|m| m.len()).unwrap_or(0)
+    )
+}
+
 /// The running `/preview` server: one accept thread + one thread per connection.
 pub struct PreviewServer {
     port: u16,
@@ -261,29 +272,32 @@ impl PreviewServer {
     /// frame is cached per target (DS-141) and only recomputed when the image identity
     /// changes, so a fast-polling client does not re-encode the same file per op.
     fn frame_from_state(&self, target: crate::frames::FrameTarget) -> Option<(String, Vec<u8>)> {
-        let state_path = match target {
-            crate::frames::FrameTarget::Panel => "/controls/panel/image",
-            crate::frames::FrameTarget::Dial => "/controls/dial/image",
-            crate::frames::FrameTarget::Key(n) => {
-                // per-key tiles have their own image path; anything but a file visual
-                // has no fallback frame
-                let v = self
-                    .state
-                    .get(&format!("/controls/keys/{n}/image"), None)
-                    .ok()?
-                    .value;
-                if v.get("kind").and_then(|k| k.as_str()) != Some("file") {
-                    return None;
-                }
-                return self.frame_from_file(target, v.get("path").and_then(|p| p.as_str())?);
-            }
-        };
-        let v = self.state.get(state_path, None).ok()?.value;
+        let p = self.state_file_visual_path(target)?;
+        self.frame_from_file(target, &p)
+    }
+
+    /// The state path holding the target's current visual
+    /// (`/controls/panel/image`, `/controls/dial/image`, `/controls/keys/<n>/image`).
+    fn state_visual_path(target: crate::frames::FrameTarget) -> String {
+        match target {
+            crate::frames::FrameTarget::Panel => "/controls/panel/image".to_string(),
+            crate::frames::FrameTarget::Dial => "/controls/dial/image".to_string(),
+            crate::frames::FrameTarget::Key(n) => format!("/controls/keys/{n}/image"),
+        }
+    }
+
+    /// The file-visual path currently in state for `target`, when the visual is
+    /// `kind: file` (anything else — icon/text/color — has no fallback frame).
+    fn state_file_visual_path(&self, target: crate::frames::FrameTarget) -> Option<String> {
+        let v = self
+            .state
+            .get(&Self::state_visual_path(target), None)
+            .ok()?
+            .value;
         if v.get("kind").and_then(|k| k.as_str()) != Some("file") {
             return None;
         }
-        let p = v.get("path")?.as_str()?;
-        self.frame_from_file(target, p)
+        v.get("path")?.as_str().map(str::to_string)
     }
 
     /// Encode one file visual for `target`, through the per-target cache: the identity
@@ -294,12 +308,7 @@ impl PreviewServer {
         target: crate::frames::FrameTarget,
         path: &str,
     ) -> Option<(String, Vec<u8>)> {
-        let md = std::fs::metadata(path).ok();
-        let identity = format!(
-            "file:{path}|mtime={:?}|len={}",
-            md.as_ref().and_then(|m| m.modified().ok()),
-            md.as_ref().map(|m| m.len()).unwrap_or(0)
-        );
+        let identity = file_identity(path);
         {
             let cache = self.frame_cache.lock().unwrap();
             if let Some(c) = cache.get(&target) {
@@ -697,19 +706,30 @@ impl PreviewServer {
                                 continue;
                             };
                             let mut r = match &self.frames {
-                                Some(f) => match f.last_frame(target) {
-                                    Some((sha, bytes)) => {
-                                        json!({"op": "preview.frame", "target": tname, "sha256": sha, "encoding": "base64", "data": b64(&bytes)})
-                                    }
-                                    None => match self.frame_from_state(target) {
+                                Some(f) => {
+                                    // DS-180: when the state holds a file visual for the
+                                    // target, that image IS the current intended screen
+                                    // (the daemon pushes it to the device on every state
+                                    // change), so the op serves the state fallback and a
+                                    // stale streamed last_frame can no longer shadow a
+                                    // `/controls/.../image` state change. The streamed
+                                    // last_frame is served only when the state has no
+                                    // file visual for the target (e.g. the dial screen,
+                                    // or icon/text visuals).
+                                    match self.frame_from_state(target) {
                                         Some((sha, bytes)) => {
                                             json!({"op": "preview.frame", "target": tname, "sha256": sha, "encoding": "base64", "data": b64(&bytes)})
                                         }
-                                        None => {
-                                            json!({"op": "preview.frame", "target": tname, "sha256": null, "data": null})
-                                        }
-                                    },
-                                },
+                                        None => match f.last_frame(target) {
+                                            Some((sha, bytes)) => {
+                                                json!({"op": "preview.frame", "target": tname, "sha256": sha, "encoding": "base64", "data": b64(&bytes)})
+                                            }
+                                            None => {
+                                                json!({"op": "preview.frame", "target": tname, "sha256": null, "data": null})
+                                            }
+                                        },
+                                    }
+                                }
                                 None => {
                                     json!({"op": "preview.frame", "target": tname, "sha256": null, "data": null})
                                 }
@@ -1422,6 +1442,131 @@ mod tests {
         let d = ws.recv();
         assert_eq!(d["op"], json!("preview.frame"));
         assert_eq!(d["sha256"], json!(null));
+
+        fshutdown.trigger();
+        state.stop();
+        st.join().unwrap();
+        srv.cleanup();
+    }
+
+    /// DS-180: a `/controls` image STATE change must beat a stale streamed
+    /// last_frame in the `frame` op. Setup: state image file A, then a stream push
+    /// (last_frame = pushed). The op serves the pushed frame while the state image
+    /// is unchanged; once the state image changes (file B), the op must serve the
+    /// state fallback (B), not the stale push. A newer push after that wins again.
+    #[test]
+    fn frame_op_serves_state_fallback_over_stale_last_frame_on_state_change() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("data");
+        lifecycle::prepare_data_dir(&dir).unwrap();
+        lifecycle::ensure_token(&dir).unwrap();
+        let bus = Bus::new();
+        let (state, st) = crate::state::StateTask::spawn(Store::fresh(), None, bus.clone());
+        let fshutdown = Shutdown::manual();
+        let frames = Arc::new(FrameService::spawn(
+            Arc::new(Store::fresh()),
+            None,
+            bus.clone(),
+            fshutdown.clone(),
+        ));
+        let srv = PreviewServer::start(
+            state.clone(),
+            bus.clone(),
+            Some(frames.clone()),
+            &dir,
+            Shutdown::manual(),
+            true,
+        )
+        .unwrap();
+        let port = srv.port();
+        let token = token_of(&tmp);
+
+        let png = |seed: u8| -> Vec<u8> {
+            let (w, h) = (24u32, 16u32);
+            let rgb: Vec<u8> = (0..(w * h * 3))
+                .map(|i| (i as u8).wrapping_add(seed))
+                .collect();
+            let mut out = Vec::new();
+            {
+                let mut enc = png::Encoder::new(&mut out, w, h);
+                enc.set_color(png::ColorType::Rgb);
+                enc.set_depth(png::BitDepth::Eight);
+                let mut writer = enc.write_header().unwrap();
+                writer.write_image_data(&rgb).unwrap();
+            }
+            out
+        };
+        let file_a = tmp.path().join("a.png");
+        let file_b = tmp.path().join("b.png");
+        std::fs::write(&file_a, png(0)).unwrap();
+        std::fs::write(&file_b, png(120)).unwrap();
+        let set_state = |path: &std::path::Path| {
+            state
+                .set(ds_state::Transaction::new(vec![ds_state::Op::set(
+                    "/controls/panel/image",
+                    json!({"kind": "file", "path": path.display().to_string()}),
+                )]))
+                .unwrap();
+        };
+        set_state(&file_a);
+
+        let mut ws = WsClient::connect(port, &token, "127.0.0.1");
+        assert_eq!(ws.recv()["op"], json!("preview.hello"));
+        assert_eq!(ws.recv()["op"], json!("preview.snapshot"));
+        let frame_op = |ws: &mut WsClient, id: u64| {
+            ws.send_text(&json!({"id": id, "op": "frame", "target": "keys"}));
+            let m = ws.recv();
+            assert_eq!(m["op"], json!("preview.frame"), "{m}");
+            m
+        };
+
+        // no push yet: the op serves the state fallback (file A)
+        let a1 = frame_op(&mut ws, 1);
+        let sha_state_a = a1["sha256"].as_str().unwrap().to_string();
+        assert!(!sha_state_a.is_empty());
+
+        // a stream push lands (last_frame = pushed green), but while the state holds
+        // a file visual the state fallback wins — the push cannot shadow the state
+        frames
+            .push_image(crate::frames::FrameTarget::Panel, &png(60))
+            .unwrap();
+        let p1 = frame_op(&mut ws, 2);
+        assert_eq!(
+            p1["sha256"],
+            json!(sha_state_a),
+            "with a state file visual set, the op serves the state fallback, not the push"
+        );
+
+        // DS-180: the state image changes to file B -> the op must follow immediately
+        set_state(&file_b);
+        let b1 = frame_op(&mut ws, 3);
+        let sha_state_b = b1["sha256"].as_str().unwrap().to_string();
+        assert_ne!(
+            sha_state_b, sha_state_a,
+            "file B encodes differently from file A"
+        );
+        let b2 = frame_op(&mut ws, 4);
+        assert_eq!(
+            b2["sha256"],
+            json!(sha_state_b),
+            "B is now the served frame"
+        );
+
+        // when the state visual stops being a file (icon), the streamed last_frame is
+        // served again — pushes still work for targets without a state file image
+        state
+            .set(ds_state::Transaction::new(vec![ds_state::Op::set(
+                "/controls/panel/image",
+                json!({"kind": "icon", "name": "tabler:player-play"}),
+            )]))
+            .unwrap();
+        let p3 = frame_op(&mut ws, 5);
+        let sha_push = p3["sha256"].as_str().unwrap().to_string();
+        assert_ne!(
+            sha_push, sha_state_b,
+            "with no state file visual the pushed frame is served"
+        );
+        assert!(!sha_push.is_empty());
 
         fshutdown.trigger();
         state.stop();

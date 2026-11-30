@@ -887,3 +887,98 @@ async fn event_storm_is_pooled_change_only_and_capped_ds165() {
         "base/led still written after the capped storm"
     );
 }
+
+/// DS-180: a `/controls` image **state** change (no stream push) must flow
+/// state -> frame op (state fallback) -> helper sample -> LED write. First set a
+/// solid red panel image through the control socket, run the pipeline, assert
+/// /controls/base/led converges to red within ~2 s; then set blue and assert it
+/// follows. A variant pushes a green stream frame FIRST, proving a streamed
+/// last_frame does not shadow later state changes.
+async fn state_image_drives_led(stack_dir: &Path, port: u16, pre_push: Option<(u8, u8, u8)>) {
+    let dir = stack_dir;
+    let cfg = test_config(port);
+    let mut pipeline = Pipeline::new(cfg, &dir.join("daemon.sock"), &dir.join("token")).unwrap();
+    wait_map(&pipeline, Duration::from_secs(6), |m| {
+        m.devices
+            .values()
+            .any(|d| d.kind == "faders" && d.placement.is_some())
+    });
+    if let Some(g) = pre_push {
+        push_stream_frame(
+            dir,
+            "keys",
+            &solid_png(480, 272, [g.0, g.1, g.2], [g.0, g.1, g.2]),
+            480,
+            272,
+            9301,
+        )
+        .unwrap();
+    }
+    let mut c = connect_client(dir);
+
+    for (name, rgb) in [("red", (255u8, 0u8, 0u8)), ("blue", (0u8, 0u8, 255u8))] {
+        let png = dir.join(format!("ds180-{name}.png"));
+        std::fs::write(
+            &png,
+            solid_png(480, 272, [rgb.0, rgb.1, rgb.2], [rgb.0, rgb.1, rgb.2]),
+        )
+        .unwrap();
+        let r = c
+            .set(
+                json!([{"op": "set", "path": "/controls/panel/image",
+                        "value": {"kind": "file", "path": png.display().to_string()}}]),
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            r.get("ok"),
+            Some(&Value::Bool(true)),
+            "set panel image: {r}"
+        );
+
+        // tick+drain until /controls/base/led converges to the colour (~2 s budget)
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut got = None;
+        while Instant::now() < deadline {
+            tick_and_drain(&mut pipeline).await;
+            let mut c2 = connect_client(dir);
+            if let Some(v) = get_value(&mut c2, "/controls/base/led") {
+                if let Some(px) = color_of(&v) {
+                    if close(px, rgb, 48) {
+                        got = Some(px);
+                        break;
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(
+            got.is_some(),
+            "DS-180: base/led did not converge to {name} {rgb:?} within 2 s of the state image change (pre_push={pre_push:?})"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn state_panel_image_change_drives_base_led() {
+    let _serial = SERIAL.lock().await;
+    let Some(_bin) = daemon_bin() else {
+        eprintln!("skip: target/debug/ds-daemon not built");
+        return;
+    };
+    let stack = Stack::start();
+    state_image_drives_led(&stack.dir(), stack.port(), None).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn state_panel_image_change_wins_over_prior_stream_push() {
+    let _serial = SERIAL.lock().await;
+    let Some(_bin) = daemon_bin() else {
+        eprintln!("skip: target/debug/ds-daemon not built");
+        return;
+    };
+    let stack = Stack::start();
+    // a stream push first: the frame service now has a last_frame for the panel —
+    // the state change must still win (the pushed green must NOT stick)
+    state_image_drives_led(&stack.dir(), stack.port(), Some((0, 200, 0))).await;
+}
