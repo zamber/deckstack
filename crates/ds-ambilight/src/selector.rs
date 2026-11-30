@@ -482,22 +482,42 @@ pub fn assign_colors(
             Ok(out)
         }
         Some(Palette::Gradient) => {
-            let base = *colors
-                .first()
-                .ok_or_else(|| "gradient needs one source colour".to_string())?;
-            Ok(paths
-                .iter()
-                .enumerate()
-                .map(|(i, p)| {
-                    let f = if n > 1 {
-                        0.35 + 0.65 * i as f64 / (n - 1) as f64
-                    } else {
-                        1.0
-                    };
-                    let scale = |c: u8| (c as f64 * f).round().clamp(0.0, 255.0) as u8;
-                    (p.clone(), Rgb(scale(base.0), scale(base.1), scale(base.2)))
-                })
-                .collect())
+            let scale = |c: u8, f: f64| (c as f64 * f).round().clamp(0.0, 255.0) as u8;
+            let factor = |i: usize| {
+                if n > 1 {
+                    0.35 + 0.65 * i as f64 / (n - 1) as f64
+                } else {
+                    1.0
+                }
+            };
+            if n > 1 && colors.len() == n {
+                // DS-181: with per-target band colours, each target keeps its own
+                // hue and the gradient is the brightness ramp across the order
+                Ok(paths
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| {
+                        let c = colors[i];
+                        let f = factor(i);
+                        (p.clone(), Rgb(scale(c.0, f), scale(c.1, f), scale(c.2, f)))
+                    })
+                    .collect())
+            } else {
+                let base = *colors
+                    .first()
+                    .ok_or_else(|| "gradient needs one source colour".to_string())?;
+                Ok(paths
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| {
+                        let f = factor(i);
+                        (
+                            p.clone(),
+                            Rgb(scale(base.0, f), scale(base.1, f), scale(base.2, f)),
+                        )
+                    })
+                    .collect())
+            }
         }
         None => {
             if colors.len() == 1 {
@@ -783,6 +803,17 @@ mod tests {
         assert_eq!(cols[0].1, Rgb(255, 0, 0));
         assert_eq!(cols[1].1, Rgb(0, 255, 0));
         assert_eq!(cols[2].1, Rgb(255, 0, 0), "cycles");
+        // DS-181: gradient over per-target band colours ramps each colour's
+        // brightness across the order (hue stays per position)
+        let gb = assign_colors(
+            &paths,
+            &[Rgb(200, 0, 0), Rgb(0, 200, 0), Rgb(0, 0, 200)],
+            &Some(Palette::Gradient),
+        )
+        .unwrap();
+        assert_eq!(gb[0].1, Rgb(70, 0, 0)); // red at 0.35
+        assert_eq!(gb[1].1, Rgb(0, 135, 0)); // green at ~0.675
+        assert_eq!(gb[2].1, Rgb(0, 0, 200)); // blue at 1.0
     }
 
     #[test]

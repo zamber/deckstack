@@ -129,8 +129,9 @@ the grid when the base is vertical), so deck-left = screen-left. The source fram
 is raw module-local, so each facing band rect is mapped into raw frame coords by
 the source module's placement `rot` (`rotate_rect_facing_to_raw`, same
 CCW-positive convention as the selector's cell rotation): at rot 90 band 0 is the
-raw bottom strip, at 180 the raw right strip, at 270 the raw top strip. Palette
-gradients apply across the ordered modules as before. Other modes (average /
+raw bottom strip, at 180 the raw right strip, at 270 the raw top strip. gradients apply across the ordered modules: with per-target band colours each module
+keeps its own band hue and the gradient is the brightness ramp across the order (with a
+single source colour the old behaviour is unchanged: one hue, ramped). Other modes (average /
 dominant) and other orders keep the single-region behaviour.
 
 Placement events (including a keys `rot` change) re-resolve all selectors and
