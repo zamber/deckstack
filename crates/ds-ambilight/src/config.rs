@@ -131,7 +131,9 @@ impl Default for CameraCfg {
 pub struct Config {
     #[serde(default)]
     pub source: SourceKind,
-    /// Preview port override; when absent it is read from `<data-dir>/http.port`.
+    /// Preview port override; when absent it is resolved from `<socket-dir>/http.port`
+    /// at startup and re-read on every WS reconnect (DS-179: the daemon republishes
+    /// the file on restart with a new port).
     pub preview_port: Option<u16>,
     /// Frame poll rate (screen-frames source), default 10 Hz.
     #[serde(default = "default_poll_hz")]

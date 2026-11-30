@@ -26,6 +26,37 @@ enum Source {
 }
 
 /// The running ambilight pipeline.
+/// Per-key change-only error logging (DS-179): the old single-slot dedup was
+/// defeated when two targets (keys, dial) alternated failures, spamming one
+/// warn per target per tick. This set warns once on transition INTO an error
+/// state and logs once at info on RECOVERY.
+#[derive(Default)]
+struct ErrorDedup {
+    active: std::collections::HashSet<String>,
+}
+
+/// What a `note` call observed.
+enum Transition {
+    Enter,
+    Recover,
+}
+
+impl ErrorDedup {
+    fn note(&mut self, key: &str, failed: bool) -> Option<Transition> {
+        if failed {
+            if self.active.insert(key.to_string()) {
+                Some(Transition::Enter)
+            } else {
+                None
+            }
+        } else if self.active.remove(key) {
+            Some(Transition::Recover)
+        } else {
+            None
+        }
+    }
+}
+
 pub struct Pipeline {
     cfg: Config,
     source: Source,
@@ -44,8 +75,8 @@ pub struct Pipeline {
     last_resolved_sig: Vec<Option<Vec<String>>>,
     /// How many times selectors were re-resolved (tests: burst → exactly 1).
     pub resolve_count: u64,
-    /// Last logged error (change-only logging, DS-165).
-    last_logged_error: Option<String>,
+    /// Active error keys (change-only logging, DS-179 per-target dedup).
+    errors: ErrorDedup,
     /// Ticks completed (stats/logs).
     pub ticks: u64,
     /// Last error (kept, not fatal — the python loop logs and continues).
@@ -76,10 +107,27 @@ impl Pipeline {
         );
         let source = match cfg.source {
             SourceKind::ScreenFrames => {
-                let port = cfg.preview_port.ok_or("preview_port not set")?;
                 let token = std::fs::read_to_string(token_file)
                     .map_err(|e| format!("cannot read token file: {e}"))?;
-                Source::Frames(ScreenFrames::new(port, token.trim().to_string()))
+                match cfg.preview_port {
+                    // explicit port: static
+                    Some(port) => {
+                        Source::Frames(ScreenFrames::new(port, token.trim().to_string(), None))
+                    }
+                    // DS-179: no explicit port -> resolve <socket-dir>/http.port
+                    // now and re-read it on every reconnect (the daemon republishes
+                    // it on restart with a new port)
+                    None => {
+                        let pf = socket
+                            .parent()
+                            .map(|d| d.join("http.port"))
+                            .ok_or("preview_port not set and socket has no directory")?;
+                        let port = crate::source::resolve_port_file(&pf).ok_or(
+                            "preview_port not set and <socket-dir>/http.port missing/unreadable",
+                        )?;
+                        Source::Frames(ScreenFrames::new(port, token.trim().to_string(), Some(pf)))
+                    }
+                }
             }
             SourceKind::Camera => Source::Camera(Camera::new(cfg.camera.clone())),
         };
@@ -101,7 +149,7 @@ impl Pipeline {
             resolved: Vec::new(),
             last_resolved_sig: Vec::new(),
             resolve_count: 0,
-            last_logged_error: None,
+            errors: ErrorDedup::default(),
             ticks: 0,
             last_error: None,
         };
@@ -260,15 +308,19 @@ impl Pipeline {
             .into_iter()
             .collect();
         for t in targets {
+            let key = format!("frame {t}");
             match self.sample_target(&t).await {
                 Some(f) => {
+                    // DS-179: one info line on recovery, not per tick
+                    if matches!(self.errors.note(&key, false), Some(Transition::Recover)) {
+                        log_info!("ds-antilight: frame back for target {t}");
+                    }
                     self.frames.insert(t, f);
                 }
                 None => {
                     let e = format!("no frame for target {t}");
-                    if self.last_logged_error.as_deref() != Some(e.as_str()) {
+                    if matches!(self.errors.note(&key, true), Some(Transition::Enter)) {
                         log_warn!("ds-antilight: {e}");
-                        self.last_logged_error = Some(e.clone());
                     }
                     self.last_error = Some(e);
                 }
@@ -306,12 +358,18 @@ impl Pipeline {
             let palette = region.selector.as_ref().and_then(|s| s.palette.as_ref());
             let paths: Vec<String> = targets.iter().map(|t| t.path.clone()).collect();
             let pairs = match assign_colors(&paths, &smoothed, &palette.cloned()) {
-                Ok(p) => p,
+                Ok(p) => {
+                    let key = format!("assignment {i}");
+                    if matches!(self.errors.note(&key, false), Some(Transition::Recover)) {
+                        log_info!("ds-antilight: assignment {i} resolves again");
+                    }
+                    p
+                }
                 Err(e) => {
                     let err = format!("assignment {i}: {e}");
-                    if self.last_logged_error.as_deref() != Some(err.as_str()) {
+                    let key = format!("assignment {i}");
+                    if matches!(self.errors.note(&key, true), Some(Transition::Enter)) {
                         log_warn!("ds-antilight: {err}");
-                        self.last_logged_error = Some(err.clone());
                     }
                     self.last_error = Some(err);
                     continue;
@@ -424,6 +482,44 @@ fn resolve_assignment(r: &Region, map: &PlacementMap) -> Option<Vec<Target>> {
 
 #[cfg(test)]
 mod tests {
+    use super::ErrorDedup;
+    use super::Transition;
+
+    #[test]
+    fn per_target_warn_dedup_and_recovery() {
+        // DS-179: alternating two failing targets must produce exactly ONE
+        // Enter (warn) per target, not one per tick
+        let mut d = ErrorDedup::default();
+        assert!(matches!(
+            d.note("frame keys", true),
+            Some(Transition::Enter)
+        ));
+        assert!(matches!(
+            d.note("frame dial", true),
+            Some(Transition::Enter)
+        ));
+        for _ in 0..50 {
+            assert!(d.note("frame keys", true).is_none());
+            assert!(d.note("frame dial", true).is_none());
+        }
+        // recovery: exactly one Recover (info) per target, then silent
+        assert!(matches!(
+            d.note("frame keys", false),
+            Some(Transition::Recover)
+        ));
+        assert!(d.note("frame keys", false).is_none());
+        assert!(matches!(
+            d.note("frame dial", false),
+            Some(Transition::Recover)
+        ));
+        // a NEW failure after recovery warns again
+        assert!(matches!(
+            d.note("frame keys", true),
+            Some(Transition::Enter)
+        ));
+        assert!(d.note("frame keys", true).is_none());
+    }
+
     use super::*;
 
     #[test]

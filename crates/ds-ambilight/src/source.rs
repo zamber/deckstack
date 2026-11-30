@@ -11,6 +11,7 @@ use crate::config::CameraCfg;
 use crate::ws::{b64_decode, PreviewWs};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
@@ -25,9 +26,19 @@ pub fn decode_wire(bytes: &[u8]) -> Option<Frame> {
     })
 }
 
+/// Resolve the preview port from `<data-dir>/http.port` (rewritten by the daemon
+/// on every restart with a new port). DS-179: the helper re-reads this file on
+/// every (re)connect, so a daemon restart that moves the port does not strand it.
+pub fn resolve_port_file(path: &Path) -> Option<u16> {
+    std::fs::read_to_string(path).ok()?.trim().parse().ok()
+}
+
 /// The screen-frames source: one `/preview/ws` connection, `frame` op per target.
 pub struct ScreenFrames {
     port: u16,
+    /// When set (config `preview_port: null`), the port is re-read from this file
+    /// on every (re)connect — the daemon republishes it on restart (DS-179).
+    port_file: Option<PathBuf>,
     token: String,
     ws: Option<PreviewWs>,
     next_id: u64,
@@ -36,9 +47,10 @@ pub struct ScreenFrames {
 }
 
 impl ScreenFrames {
-    pub fn new(port: u16, token: String) -> Self {
+    pub fn new(port: u16, token: String, port_file: Option<PathBuf>) -> Self {
         Self {
             port,
+            port_file,
             token,
             ws: None,
             next_id: 1,
@@ -48,6 +60,13 @@ impl ScreenFrames {
 
     async fn ensure_ws(&mut self) -> std::io::Result<&mut PreviewWs> {
         if self.ws.is_none() {
+            // DS-179: a daemon restart republishes http.port with a new port;
+            // pick it up instead of dialing the dead one forever
+            if let Some(pf) = &self.port_file {
+                if let Some(p) = resolve_port_file(pf) {
+                    self.port = p;
+                }
+            }
             self.ws = Some(PreviewWs::connect(self.port, &self.token).await?);
             // hello + snapshot arrive first; drain them
             for _ in 0..2 {
@@ -197,6 +216,22 @@ impl Camera {
 mod tests {
     use super::*;
     use crate::color::Rgb;
+
+    #[test]
+    fn port_file_resolves_and_rereads_on_change() {
+        // DS-179: the daemon republishes <data-dir>/http.port on restart with a
+        // new port; the helper re-reads it on reconnect
+        let dir = tempfile::tempdir().unwrap();
+        let pf = dir.path().join("http.port");
+        std::fs::write(&pf, "35657\n").unwrap();
+        assert_eq!(resolve_port_file(&pf), Some(35657));
+        std::fs::write(&pf, "35357\n").unwrap(); // daemon restarted, new port
+        assert_eq!(resolve_port_file(&pf), Some(35357));
+        std::fs::write(&pf, "garbage\n").unwrap();
+        assert_eq!(resolve_port_file(&pf), None);
+        std::fs::remove_file(&pf).unwrap();
+        assert_eq!(resolve_port_file(&pf), None);
+    }
 
     #[test]
     fn decodes_jpeg_and_png_wire_frames() {

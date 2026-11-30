@@ -148,15 +148,18 @@ async fn main() {
         println!("{}", serde_json::to_string_pretty(&out).unwrap());
         return;
     }
-    if cfg.preview_port.is_none() {
-        let dir = args.socket.parent().unwrap_or(Path::new("."));
-        cfg.preview_port = args.preview_port.or_else(|| port_from_data_dir(dir));
-    } else {
-        cfg.preview_port = args.preview_port.or(cfg.preview_port);
+    // DS-179: an explicit --preview-port (or config preview_port) is static;
+    // otherwise the pipeline resolves <socket-dir>/http.port at startup AND
+    // re-reads it on every WS reconnect (the daemon republishes it on restart
+    // with a new port), so a daemon restart cannot strand the helper.
+    if let Some(p) = args.preview_port {
+        cfg.preview_port = Some(p);
     }
     if cfg.source == SourceKind::ScreenFrames && cfg.preview_port.is_none() {
-        log_warn!("ds-ambilight: no preview port (--preview-port or <data-dir>/http.port) — the /preview surface must run (ds-daemon run --preview)");
-        std::process::exit(6);
+        let dir = args.socket.parent().unwrap_or(Path::new("."));
+        if port_from_data_dir(dir).is_none() {
+            log_warn!("ds-antilight: no preview port yet (--preview-port or <data-dir>/http.port); will keep re-reading the port file on reconnect; the /preview surface must run (ds-daemon run --preview)");
+        }
     }
     let mut pipeline = match Pipeline::new(cfg.clone(), &args.socket, &args.token_file) {
         Ok(p) => p,
