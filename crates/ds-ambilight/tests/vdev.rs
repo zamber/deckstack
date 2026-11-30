@@ -6,6 +6,7 @@
 //! Skips cleanly when the `ds-daemon` binary is not built next to the workspace
 //! target dir, so `cargo test --workspace` stays green in CI.
 
+use ds_ambilight::pipeline::frame_module_rot;
 use ds_ambilight::selector::{Order, SelKind, Selector};
 use ds_ambilight::{Brightness, Config, Pipeline, Region, RegionMode, SourceKind};
 use ds_ipc::frames::limits::MAX_PAYLOAD_BYTES;
@@ -512,12 +513,13 @@ async fn selectors_resolve_and_drive_leds_end_to_end() {
     let k0 = get_value(&mut c, "/controls/keys/0/brightness").expect("keys/0/brightness");
     assert!(k0.as_u64().is_some_and(|v| (15..=100).contains(&v)), "{k0}");
 
-    // a split frame splits the fader band (left red / right blue); by_grid_x maps
-    // band column 0 (left) onto the leftmost grid cell = faders/4
+    // DS-181: by_grid_x + band now maps FACING bands (keys sits at rot 90 in the
+    // default seating, so facing band 0 = raw BOTTOM strip). Top blue / bottom red:
+    // band 0 (leftmost grid cell = faders/4) reads the raw bottom = red.
     push_stream_frame(
         &dir,
         "keys",
-        &solid_png(480, 272, [220, 30, 30], [30, 30, 220]),
+        &stripes_png(480, 272, &[[30, 30, 220], [220, 30, 30]]),
         480,
         272,
         9002,
@@ -535,7 +537,10 @@ async fn selectors_resolve_and_drive_leds_end_to_end() {
         }
         tokio::time::sleep(Duration::from_millis(300)).await;
     }
-    assert!(ok, "fader band did not split left/right after frame change");
+    assert!(
+        ok,
+        "fader band did not split facing-left/right after frame change"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -981,4 +986,240 @@ async fn state_panel_image_change_wins_over_prior_stream_push() {
     // a stream push first: the frame service now has a last_frame for the panel —
     // the state change must still win (the pushed green must NOT stick)
     state_image_drives_led(&stack.dir(), stack.port(), Some((0, 200, 0))).await;
+}
+
+/// DS-181: horizontal-strip PNG, band i (of n, top to bottom) = bands[i].
+fn stripes_png(w: u32, h: u32, bands: &[[u8; 3]]) -> Vec<u8> {
+    let n = bands.len() as u32;
+    let img = image::RgbImage::from_fn(w, h, |_x, y| {
+        let i = ((y * n) / h).min(n - 1) as usize;
+        image::Rgb(bands[i])
+    });
+    let mut buf = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgb8(img)
+        .write_to(&mut buf, image::ImageFormat::Png)
+        .unwrap();
+    buf.into_inner()
+}
+
+/// DS-181 config: knobs band by facing grid x from the keys frame, keys screen
+/// brightness from the same frame, base LED.
+fn ds181_config(port: u16) -> Config {
+    let cfg = Config {
+        source: SourceKind::ScreenFrames,
+        preview_port: Some(port),
+        poll_hz: 10.0,
+        targets: vec!["keys".into()],
+        assignments: vec![
+            Region {
+                frame: "keys".into(),
+                rect: [0.0, 0.0, 1.0, 1.0],
+                mode: RegionMode::Band,
+                columns: 1,
+                brightness: Brightness::Peak,
+                controls: vec![],
+                selector: Some(selector(SelKind::Knobs, None, Some(Order::ByGridX))),
+            },
+            Region {
+                frame: "keys".into(),
+                rect: [0.0, 0.0, 1.0, 1.0],
+                mode: RegionMode::Average,
+                columns: 1,
+                brightness: Brightness::Luminance,
+                controls: vec![],
+                selector: Some(selector(SelKind::Keys, None, None)),
+            },
+            Region {
+                frame: "keys".into(),
+                rect: [0.0, 0.0, 1.0, 1.0],
+                mode: RegionMode::Average,
+                columns: 1,
+                brightness: Brightness::Luminance,
+                controls: vec![],
+                selector: Some(selector(SelKind::Base, None, None)),
+            },
+        ],
+        smoothing_alpha: 0.35,
+        jump_threshold: 60,
+        change_threshold: 8,
+        min_led_brightness: 4,
+        min_screen_brightness: 18,
+        screen_backlight_paths: vec![],
+        writer_hz: 20.0,
+        max_sets_per_frame: 24,
+        max_writes_per_sec: 30, // above the 19-op plan so the invalidate assertion sees all re-writes
+        watch: Default::default(),
+        camera: Default::default(),
+    };
+    cfg.validate().unwrap();
+    cfg
+}
+
+/// Read /controls/knobs/<i>/led as an rgb triple, None until written.
+fn knob_color(c: &mut ds_client::Client, i: usize) -> Option<(u8, u8, u8)> {
+    let v = get_value(c, &format!("/controls/knobs/{i}/led"))?;
+    color_of(&v)
+}
+
+fn knobs_rgb(c: &mut ds_client::Client) -> Option<[(u8, u8, u8); 3]> {
+    Some([knob_color(c, 0)?, knob_color(c, 1)?, knob_color(c, 2)?])
+}
+
+/// DS-181 integration: with order by_grid_x + band mode, the i-th knob (ordered by
+/// facing grid col) gets the i-th of N facing-x bands of the keys frame, mapped into
+/// the raw module-local frame via the keys module's rot. A keys rot change (move to
+/// another connector) re-resolves AND re-writes (writer invalidated via the rot in
+/// the resolve signature): knob bands follow the new rotation, keys brightness paths
+/// are re-sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn ds181_by_grid_x_bands_follow_facing_x_and_survive_keys_rot_change() {
+    let _serial = SERIAL.lock().await;
+    let Some(_bin) = daemon_bin() else {
+        eprintln!("skip: target/debug/ds-daemon not built");
+        return;
+    };
+    let stack = Stack::start();
+    let dir = stack.dir();
+    let port = stack.port();
+    let mut c = connect_client(&dir);
+
+    let keys_serial = serial_of(&get_devices(&mut c), "keys");
+
+    // seat keys at 1-3-1: rot 90, and knobs@1-2-3 becomes placeable at (0,0) rot 0
+    ds_vdev::ctl::request(&stack.vdev_sock, "move keys 1-3-1").unwrap();
+    wait_devices(&mut c, Duration::from_secs(8), |d| {
+        let k = &d[keys_serial.as_str()];
+        let kn = d
+            .as_object()
+            .unwrap()
+            .values()
+            .find(|x| x["kind"] == json!("knobs"));
+        k["slot"] == json!("1-3-1")
+            && k["placement"]["rot"] == json!(90)
+            && kn.is_some_and(|x| x["placement"].is_object())
+    });
+
+    let mut pipeline = Pipeline::new(
+        ds181_config(port),
+        &dir.join("daemon.sock"),
+        &dir.join("token"),
+    )
+    .unwrap();
+    wait_map(&pipeline, Duration::from_secs(8), |m| {
+        m.devices
+            .values()
+            .any(|d| d.kind == "knobs" && d.placement.is_some())
+            && frame_module_rot(m, "keys") == 90
+    });
+    tick_and_drain(&mut pipeline).await;
+    // knobs at (0,0) rot 0 -> cells (0,0),(1,0),(2,0); by_grid_x orders knobs/0,1,2
+    let rp = pipeline.resolved_paths();
+    assert_eq!(
+        rp[0].as_ref().unwrap().as_slice(),
+        [
+            "/controls/knobs/0/led",
+            "/controls/knobs/1/led",
+            "/controls/knobs/2/led"
+        ]
+    );
+    assert_eq!(rp[1].as_ref().unwrap().len(), 15, "keys brightness paths");
+
+    // frame F: raw horizontal thirds, top RED, middle GREEN, bottom BLUE (480x270 so
+    // thirds are exact). At keys rot 90, facing band i maps to raw strip
+    // [0, 1-(i+1)/3, 1, 1/3]: band0 = raw BOTTOM third (blue), band2 = raw TOP (red).
+    let red: (u8, u8, u8) = (220, 30, 30);
+    let green: (u8, u8, u8) = (30, 200, 30);
+    let blue: (u8, u8, u8) = (30, 30, 220);
+    push_stream_frame(
+        &dir,
+        "keys",
+        &stripes_png(
+            480,
+            270,
+            &[
+                [red.0, red.1, red.2],
+                [green.0, green.1, green.2],
+                [blue.0, blue.1, blue.2],
+            ],
+        ),
+        480,
+        270,
+        9501,
+    )
+    .unwrap();
+    let mut got = None;
+    for _ in 0..12 {
+        tick_and_drain(&mut pipeline).await;
+        if let Some(g) = knobs_rgb(&mut c) {
+            got = Some(g);
+            if close(g[0], blue, 30) && close(g[1], green, 30) && close(g[2], red, 30) {
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    let got = got.expect("knob leds written");
+    assert!(
+        close(got[0], blue, 30) && close(got[1], green, 30) && close(got[2], red, 30),
+        "rot 90: knobs by col must get (blue, green, red) facing bands from the top-down frame, got {got:?}"
+    );
+    let bri_a = get_value(&mut c, "/controls/keys/0/brightness")
+        .and_then(|v| v.as_u64())
+        .expect("keys/0/brightness written");
+
+    // ---- keys rot change 90 -> 270 via move to 4-3 (knobs stay placed at (0,0)) ----
+    ds_vdev::ctl::request(&stack.vdev_sock, "move keys 4-3").unwrap();
+    wait_devices(&mut c, Duration::from_secs(8), |d| {
+        let k = &d[keys_serial.as_str()];
+        k["slot"] == json!("4-3")
+            && k["placement"]["rot"] == json!(270)
+            && k["placement"].is_object()
+    });
+    wait_map(&pipeline, Duration::from_secs(8), |m| {
+        frame_module_rot(m, "keys") == 270
+            && m.devices
+                .values()
+                .any(|d| d.kind == "knobs" && d.placement.is_some())
+    });
+    let rc0 = pipeline.resolve_count;
+    let w = pipeline.writer();
+    let sets0 = w.counters().1;
+    // same frame is still served; tick until the bands follow the NEW rot
+    let mut got = None;
+    for _ in 0..12 {
+        tick_and_drain(&mut pipeline).await;
+        if let Some(g) = knobs_rgb(&mut c) {
+            got = Some(g);
+            // at rot 270, facing band i maps to raw strip [0, i/3, 1, 1/3]:
+            // band0 = raw TOP third (red), band2 = raw BOTTOM (blue)
+            if close(g[0], red, 30) && close(g[1], green, 30) && close(g[2], blue, 30) {
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert!(
+        pipeline.resolve_count > rc0,
+        "placement event must re-resolve the selectors"
+    );
+    let got = got.expect("knob leds written");
+    assert!(
+        close(got[0], red, 30) && close(got[1], green, 30) && close(got[2], blue, 30),
+        "rot 270: bands must follow the rotated frame (red, green, blue), got {got:?}"
+    );
+    // the writer was invalidated by the rot change (sig includes source rot), so even
+    // the unchanged keys brightness paths are re-sent
+    let sets1 = w.counters().1;
+    assert!(
+        sets1 - sets0 >= 15,
+        "after the rot change the keys brightness paths must be re-written (invalidate), sets delta {}",
+        sets1 - sets0
+    );
+    let bri_b = get_value(&mut c, "/controls/keys/0/brightness")
+        .and_then(|v| v.as_u64())
+        .expect("keys/0/brightness still written after rot change");
+    assert!(
+        (15..=100).contains(&bri_b),
+        "keys brightness in range: {bri_b} (phase A was {bri_a})"
+    );
 }

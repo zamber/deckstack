@@ -57,6 +57,51 @@ impl ErrorDedup {
     }
 }
 
+/// DS-181: map a rect in FACING (grid/screen) coords into the RAW module-local
+/// frame coords. `rot` is the source module's placement rot (CCW-positive, the
+/// same convention as `selector::local_cell`): facing = R_rot(local), so
+/// raw = R_-rot(facing). Normalized [fx, fy, fw, fh], y down.
+pub fn rotate_rect_facing_to_raw(rect: [f64; 4], rot: u32) -> [f64; 4] {
+    let [fx, fy, fw, fh] = rect;
+    match rot % 360 {
+        90 => [fy, 1.0 - fx - fw, fh, fw],
+        180 => [1.0 - fx - fw, 1.0 - fy - fh, fw, fh],
+        270 => [1.0 - fy - fh, fx, fh, fw],
+        _ => rect,
+    }
+}
+
+/// DS-181: the raw-frame rects of the N facing-x bands, i.e. facing band i of N is
+/// `[i/N, 0, 1/N, 1]` in facing coords, mapped into raw frame coords by the source
+/// module's rot. Band 0 is facing-left (deck-left = screen-left, since the grid col
+/// encodes facing x in both orientations — the daemon transposes the grid when the
+/// base is vertical).
+pub fn facing_band_rects(n: usize, rot: u32) -> Vec<[f64; 4]> {
+    let n = n.max(1);
+    (0..n)
+        .map(|i| {
+            let fx = i as f64 / n as f64;
+            rotate_rect_facing_to_raw([fx, 0.0, 1.0 / n as f64, 1.0], rot)
+        })
+        .collect()
+}
+
+/// The placement rot of the module that owns source frame `frame`
+/// (`keys`/`key:N` -> the keys module, `dial` -> the dial module). 0 when unknown.
+pub fn frame_module_rot(map: &crate::placement::PlacementMap, frame: &str) -> u32 {
+    let kind = if frame == "dial" {
+        "dial"
+    } else {
+        "keys" // "keys" and "key:N" both come from the keys panel
+    };
+    map.devices
+        .values()
+        .find(|d| d.kind == kind && d.connection == "connected" && d.placement.is_some())
+        .and_then(|d| d.placement.as_ref())
+        .map(|p| p.rot)
+        .unwrap_or(0)
+}
+
 pub struct Pipeline {
     cfg: Config,
     source: Source,
@@ -71,8 +116,11 @@ pub struct Pipeline {
     placement_version: u64,
     /// Resolved control paths per assignment (`None` = unresolved: no writes).
     resolved: Vec<Option<Vec<Target>>>,
-    /// Signature of the resolved set at last log time (change-only logging, DS-165).
-    last_resolved_sig: Vec<Option<Vec<String>>>,
+    /// Signature of the resolved set at last log time: per assignment
+    /// (resolved paths, source-frame module rot). Change-only logging (DS-165)
+    /// and writer invalidation (DS-181: a rot change remaps the bands even when
+    /// the paths are unchanged).
+    last_resolved_sig: Vec<(Option<Vec<String>>, u32)>,
     /// How many times selectors were re-resolved (tests: burst → exactly 1).
     pub resolve_count: u64,
     /// Active error keys (change-only logging, DS-179 per-target dedup).
@@ -226,16 +274,20 @@ impl Pipeline {
             .iter()
             .map(|r| resolve_assignment(r, map))
             .collect();
-        let sig: Vec<Option<Vec<String>>> = new
+        let sig: Vec<(Option<Vec<String>>, u32)> = new
             .iter()
-            .map(|r| {
-                r.as_ref()
-                    .map(|ts| ts.iter().map(|t| t.path.clone()).collect())
+            .enumerate()
+            .map(|(i, r)| {
+                let paths = r
+                    .as_ref()
+                    .map(|ts| ts.iter().map(|t| t.path.clone()).collect());
+                let rot = frame_module_rot(map, &Self::source_of(&self.cfg.assignments[i]).0);
+                (paths, rot)
             })
             .collect();
         for (i, (old, new_s)) in self.last_resolved_sig.iter().zip(sig.iter()).enumerate() {
             if old != new_s {
-                match new_s {
+                match &new_s.0 {
                     Some(paths) => log_info!(
                         "ds-ambilight: assignment {i} re-resolved -> {} target path(s) (placement v{})",
                         paths.len(),
@@ -334,7 +386,25 @@ impl Pipeline {
             let Some(f) = self.frames.get(&frame) else {
                 continue;
             };
+            // resolve targets for this assignment (concrete paths or live selector)
+            let Some(Some(targets)) = self.resolved.get(i) else {
+                // unresolved: logged at resolve time (change-only), no writes
+                continue;
+            };
+            let order = region.selector.as_ref().and_then(|s| s.order.as_ref());
             let colors: Vec<Rgb> = match mode {
+                // DS-181: with order by_grid_x (alias by_grid_x_bands) + band mode, the
+                // i-th of N resolved modules (ordered by facing grid col) gets the i-th
+                // of N facing-x bands of the source frame; the facing band rect is
+                // mapped into the raw module-local frame via the source module's rot.
+                RegionMode::Band if matches!(order, Some(crate::selector::Order::ByGridX)) => {
+                    let n = targets.len();
+                    let rot = frame_module_rot(&map, &frame);
+                    facing_band_rects(n, rot)
+                        .iter()
+                        .map(|r| f.region_average(*r))
+                        .collect()
+                }
                 RegionMode::Average => vec![f.region_average(rect)],
                 RegionMode::Dominant => vec![f.region_dominant(rect).0],
                 RegionMode::Band => f.region_band(rect, columns),
@@ -350,11 +420,6 @@ impl Pipeline {
             if primary_bri.is_none() {
                 primary_bri = Some(bri);
             }
-            // resolve targets for this assignment (concrete paths or live selector)
-            let Some(Some(targets)) = self.resolved.get(i) else {
-                // unresolved: logged at resolve time (change-only), no writes
-                continue;
-            };
             let palette = region.selector.as_ref().and_then(|s| s.palette.as_ref());
             let paths: Vec<String> = targets.iter().map(|t| t.path.clone()).collect();
             let pairs = match assign_colors(&paths, &smoothed, &palette.cloned()) {
@@ -484,6 +549,71 @@ fn resolve_assignment(r: &Region, map: &PlacementMap) -> Option<Vec<Target>> {
 mod tests {
     use super::ErrorDedup;
     use super::Transition;
+
+    #[test]
+    fn ds181_rotate_rect_facing_to_raw() {
+        use super::{facing_band_rects, rotate_rect_facing_to_raw};
+        let approx =
+            |a: [f64; 4], b: [f64; 4]| a.iter().zip(b.iter()).all(|(x, y)| (x - y).abs() < 1e-9);
+        // rot 0 is the identity; a full-frame rect maps to itself at any rot
+        assert!(approx(
+            rotate_rect_facing_to_raw([0.25, 0.1, 0.5, 0.8], 0),
+            [0.25, 0.1, 0.5, 0.8]
+        ));
+        assert!(approx(
+            rotate_rect_facing_to_raw([0.0, 0.0, 1.0, 1.0], 90),
+            [0.0, 0.0, 1.0, 1.0]
+        ));
+        // facing = R_rot(local) with the crate's CCW convention, so raw = R_-rot(facing):
+        // rot 90: (X,Y) -> (Y, 1-X); a facing-left half [0,0,0.5,1] is the raw bottom half
+        assert!(approx(
+            rotate_rect_facing_to_raw([0.0, 0.0, 0.5, 1.0], 90),
+            [0.0, 0.5, 1.0, 0.5]
+        ));
+        // rot 180: facing-left half is the raw right half
+        assert!(approx(
+            rotate_rect_facing_to_raw([0.0, 0.0, 0.5, 1.0], 180),
+            [0.5, 0.0, 0.5, 1.0]
+        ));
+        // rot 270: facing-left half is the raw top half
+        assert!(approx(
+            rotate_rect_facing_to_raw([0.0, 0.0, 0.5, 1.0], 270),
+            [0.0, 0.0, 1.0, 0.5]
+        ));
+        // facing bands of N=3 (band i = [i/3, 0, 1/3, 1] in facing coords)
+        let r0 = facing_band_rects(3, 0);
+        assert!(approx(r0[0], [0.0, 0.0, 1.0 / 3.0, 1.0]));
+        assert!(approx(r0[1], [1.0 / 3.0, 0.0, 1.0 / 3.0, 1.0]));
+        assert!(approx(r0[2], [2.0 / 3.0, 0.0, 1.0 / 3.0, 1.0]));
+        // at rot 90 the facing bands are raw horizontal strips, reversed
+        let r90 = facing_band_rects(3, 90);
+        assert!(approx(r90[0], [0.0, 2.0 / 3.0, 1.0, 1.0 / 3.0]));
+        assert!(approx(r90[2], [0.0, 0.0, 1.0, 1.0 / 3.0]));
+        // at rot 180 facing band order reverses along raw x
+        let r180 = facing_band_rects(3, 180);
+        assert!(approx(r180[0], [2.0 / 3.0, 0.0, 1.0 / 3.0, 1.0]));
+        // at rot 270 facing band i is raw strip [0, i/3, 1, 1/3]
+        let r270 = facing_band_rects(3, 270);
+        assert!(approx(r270[0], [0.0, 0.0, 1.0, 1.0 / 3.0]));
+        assert!(approx(r270[2], [0.0, 2.0 / 3.0, 1.0, 1.0 / 3.0]));
+        // n = 0 clamps to one band
+        assert_eq!(facing_band_rects(0, 0).len(), 1);
+    }
+
+    #[test]
+    fn ds181_frame_module_rot_lookup() {
+        use super::frame_module_rot;
+        use serde_json::json;
+        let map = crate::placement::PlacementMap::from_devices(&json!({
+            "K": {"kind": "keys", "slot": "2-3", "connection": "connected",
+                  "placement": {"col": 2, "row": 0, "rot": 90, "grid": {"cols": 4, "rows": 6}, "base": "vertical"}},
+            "D": {"kind": "dial", "slot": "1-2-3", "connection": "connected",
+                  "placement": {"col": 0, "row": 0, "rot": 0, "grid": {"cols": 4, "rows": 6}, "base": "vertical"}}
+        }));
+        assert_eq!(frame_module_rot(&map, "keys"), 90);
+        assert_eq!(frame_module_rot(&map, "key:3"), 90);
+        assert_eq!(frame_module_rot(&map, "dial"), 0);
+    }
 
     #[test]
     fn per_target_warn_dedup_and_recovery() {

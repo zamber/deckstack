@@ -119,6 +119,24 @@ region** (`frame`/`rect`/`mode`/`columns`/`brightness`, exactly as before — or
   or `/controls/{keys/<n>,dial}/brightness`; `screen_backlight_paths` is backlight-only.
   Anything else is rejected — the helper cannot write arbitrary state.
 
+### Position-aware bands and rotation (DS-181)
+
+With `"order": "by_grid_x"` (alias `"by_grid_x_bands"`) and `"mode": "band"`, the
+i-th of N resolved modules (ordered by facing grid column) gets the i-th of N
+horizontal bands of the source frame: facing band i is rect `[i/N, 0, 1/N, 1]`.
+The grid column encodes facing x in both base orientations (the daemon transposes
+the grid when the base is vertical), so deck-left = screen-left. The source frame
+is raw module-local, so each facing band rect is mapped into raw frame coords by
+the source module's placement `rot` (`rotate_rect_facing_to_raw`, same
+CCW-positive convention as the selector's cell rotation): at rot 90 band 0 is the
+raw bottom strip, at 180 the raw right strip, at 270 the raw top strip. Palette
+gradients apply across the ordered modules as before. Other modes (average /
+dominant) and other orders keep the single-region behaviour.
+
+Placement events (including a keys `rot` change) re-resolve all selectors and
+invalidate the writer: the resolve signature now includes each assignment's
+source-frame rot, so even unchanged target paths are re-sent after a rotation.
+
 ### Writing the config atomically (salon-ui contract)
 
 `ambilight.json` is written by salon-ui **atomically: write a temp file in the same

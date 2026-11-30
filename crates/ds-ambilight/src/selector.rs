@@ -145,7 +145,7 @@ impl FromStr for Order {
     type Err = String;
     fn from_str(s: &str) -> Result<Self, String> {
         match s {
-            "by_grid_x" => Ok(Order::ByGridX),
+            "by_grid_x" | "by_grid_x_bands" => Ok(Order::ByGridX), // DS-181: bands alias
             "by_grid_y" => Ok(Order::ByGridY),
             _ => {
                 if let Some(rest) = s.strip_prefix("by_distance_to_cell:") {
@@ -690,6 +690,9 @@ mod tests {
             Order::ByDistanceToKind(SelKind::Keys)
         );
         assert!(Order::from_str("by_distance_to:nope").is_err());
+        // DS-181: by_grid_x_bands is an alias of by_grid_x
+        assert_eq!(Order::from_str("by_grid_x_bands").unwrap(), Order::ByGridX);
+        assert_eq!(Order::from_str("by_grid_x").unwrap(), Order::ByGridX);
         assert!(Order::from_str("by_distance_to_cell:[1]").is_err());
         assert!(Order::from_str("sideways").is_err());
         let m = ref_map();
