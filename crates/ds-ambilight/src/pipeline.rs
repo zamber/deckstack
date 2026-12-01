@@ -11,7 +11,7 @@ use crate::config::{
 };
 use crate::placement::{PlacementClient, PlacementMap};
 use crate::selector::{assign_colors, resolve, Target};
-use crate::source::{Camera, ScreenFrames};
+use crate::source::{Camera, ScreenFrames, ScreenSource};
 use crate::watch::ConfigWatch;
 use crate::writer::{FramePlan, LedWriter};
 use crate::{log_debug, log_info, log_warn};
@@ -23,6 +23,8 @@ use std::time::{Duration, Instant};
 enum Source {
     Frames(ScreenFrames),
     Camera(Camera),
+    /// DS-184: the monitor's bottom stripe (screen capture subprocess).
+    Screen(ScreenSource),
 }
 
 /// The running ambilight pipeline.
@@ -89,10 +91,12 @@ pub fn facing_band_rects(n: usize, rot: u32) -> Vec<[f64; 4]> {
 /// The placement rot of the module that owns source frame `frame`
 /// (`keys`/`key:N` -> the keys module, `dial` -> the dial module). 0 when unknown.
 pub fn frame_module_rot(map: &crate::placement::PlacementMap, frame: &str) -> u32 {
-    let kind = if frame == "dial" {
-        "dial"
-    } else {
-        "keys" // "keys" and "key:N" both come from the keys panel
+    // DS-184: only module frames (keys panel, dial) have a placement rot; the
+    // screen stripe and the camera are facing-oriented already (rot 0)
+    let kind = match frame {
+        "dial" => "dial",
+        f if f == "keys" || f.starts_with("key:") => "keys", // both come from the keys panel
+        _ => return 0,
     };
     map.devices
         .values()
@@ -100,6 +104,28 @@ pub fn frame_module_rot(map: &crate::placement::PlacementMap, frame: &str) -> u3
         .and_then(|d| d.placement.as_ref())
         .map(|p| p.rot)
         .unwrap_or(0)
+}
+
+/// Build the `/preview/ws` screen-frames source (explicit port, else resolve
+/// `<socket-dir>/http.port` and re-read it on every reconnect, DS-179).
+fn frames_source(cfg: &Config, socket: &Path, token_file: &Path) -> Result<Source, String> {
+    let token =
+        std::fs::read_to_string(token_file).map_err(|e| format!("cannot read token file: {e}"))?;
+    Ok(match cfg.preview_port {
+        // explicit port: static
+        Some(port) => Source::Frames(ScreenFrames::new(port, token.trim().to_string(), None)),
+        // DS-179: no explicit port -> resolve <socket-dir>/http.port now and re-read
+        // it on every reconnect (the daemon republishes it on restart)
+        None => {
+            let pf = socket
+                .parent()
+                .map(|d| d.join("http.port"))
+                .ok_or("preview_port not set and socket has no directory")?;
+            let port = crate::source::resolve_port_file(&pf)
+                .ok_or("preview_port not set and <socket-dir>/http.port missing/unreadable")?;
+            Source::Frames(ScreenFrames::new(port, token.trim().to_string(), Some(pf)))
+        }
+    })
 }
 
 pub struct Pipeline {
@@ -154,29 +180,18 @@ impl Pipeline {
             cfg.max_writes_per_sec,
         );
         let source = match cfg.source {
-            SourceKind::ScreenFrames => {
-                let token = std::fs::read_to_string(token_file)
-                    .map_err(|e| format!("cannot read token file: {e}"))?;
-                match cfg.preview_port {
-                    // explicit port: static
-                    Some(port) => {
-                        Source::Frames(ScreenFrames::new(port, token.trim().to_string(), None))
-                    }
-                    // DS-179: no explicit port -> resolve <socket-dir>/http.port
-                    // now and re-read it on every reconnect (the daemon republishes
-                    // it on restart with a new port)
-                    None => {
-                        let pf = socket
-                            .parent()
-                            .map(|d| d.join("http.port"))
-                            .ok_or("preview_port not set and socket has no directory")?;
-                        let port = crate::source::resolve_port_file(&pf).ok_or(
-                            "preview_port not set and <socket-dir>/http.port missing/unreadable",
-                        )?;
-                        Source::Frames(ScreenFrames::new(port, token.trim().to_string(), Some(pf)))
-                    }
+            SourceKind::ScreenFrames => frames_source(&cfg, socket, token_file)?,
+            // DS-184: monitor bottom stripe; if no capture backend/geometry is
+            // available, warn once and fall back to the keys panel frames
+            SourceKind::Screen => match ScreenSource::start(&cfg.screen) {
+                Ok(s) => Source::Screen(s),
+                Err(e) => {
+                    log_warn!(
+                        "ds-antilight: screen source unavailable ({e}); falling back to keys panel frames"
+                    );
+                    frames_source(&cfg, socket, token_file)?
                 }
-            }
+            },
             SourceKind::Camera => Source::Camera(Camera::new(cfg.camera.clone())),
         };
         let smoothers = cfg
@@ -331,7 +346,13 @@ impl Pipeline {
 
     async fn sample_target(&mut self, target: &str) -> Option<Frame> {
         match &mut self.source {
-            Source::Frames(s) => s.sample(target).await,
+            // DS-184: the "screen" frame is not a daemon frame target; when the
+            // source fell back to panel frames, map screen -> keys panel
+            Source::Frames(s) => {
+                let t = if target == "screen" { "keys" } else { target };
+                s.sample(t).await
+            }
+            Source::Screen(s) => s.sample().await,
             Source::Camera(c) => c.sample().await,
         }
     }
@@ -392,6 +413,13 @@ impl Pipeline {
                 continue;
             };
             let order = region.selector.as_ref().and_then(|s| s.order.as_ref());
+            // DS-184: on the facing-oriented screen stripe, band mode without a
+            // grid-x order uses the configured stripe band count when set
+            let columns = if frame == "screen" && self.cfg.screen.width_bands > 0 {
+                self.cfg.screen.width_bands
+            } else {
+                columns
+            };
             let colors: Vec<Rgb> = match mode {
                 // DS-181: with order by_grid_x (alias by_grid_x_bands) + band mode, the
                 // i-th of N resolved modules (ordered by facing grid col) gets the i-th
@@ -613,6 +641,9 @@ mod tests {
         assert_eq!(frame_module_rot(&map, "keys"), 90);
         assert_eq!(frame_module_rot(&map, "key:3"), 90);
         assert_eq!(frame_module_rot(&map, "dial"), 0);
+        // DS-184: the screen stripe and the camera are facing-oriented (rot 0)
+        assert_eq!(frame_module_rot(&map, "screen"), 0);
+        assert_eq!(frame_module_rot(&map, "camera"), 0);
     }
 
     #[test]

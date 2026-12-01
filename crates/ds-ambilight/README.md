@@ -1,9 +1,10 @@
 # ds-ambilight — ambilight/backlight helper (DS-151)
 
 A separate process that turns video into deck light. It reads deck **screen frames**
-from the daemon's read-only `/preview/ws` `frame` op (~10 Hz) or a **camera** via an
-`ffmpeg` rawvideo pipe, extracts per-region colours, smooths them over time, and
-writes **LED/backlight state paths** through the daemon control socket.
+from the daemon's read-only `/preview/ws` `frame` op (~10 Hz), the **bottom stripe of
+the monitor** via a screen capture (DS-184), or a **camera** via an `ffmpeg` rawvideo
+pipe, extracts per-region colours, smooths them over time, and writes
+**LED/backlight state paths** through the daemon control socket.
 
 ```
  ds-ambilight process                    ds-daemon                    MasterHub
@@ -44,10 +45,10 @@ the file is absent). `--once` runs a single sample tick + drain (used by tests);
 
 ```jsonc
 {
-  "source": "screen-frames",            // "screen-frames" | "camera"
+  "source": "screen-frames",            // "screen-frames" | "screen" | "camera"
   "preview_port": null,                  // null → read <data-dir>/http.port
   "poll_hz": 10,                         // frame poll rate
-  "targets": ["keys"],                   // frames to poll: "keys" | "dial" | "key:N"
+  "targets": ["keys"],                   // frames to poll: "keys" | "dial" | "key:N" | "screen"
   "assignments": [                       // DS-159: frame region → LOGICAL light target
     { "frame": "keys", "rect": [0,0,1,1], "mode": "dominant", "brightness": "luminance",
       "selector": { "kind": "base" } },
@@ -71,7 +72,8 @@ the file is absent). `--once` runs a single sample tick + drain (used by tests);
   "watch": {                             // DS-165 live config reload
     "enabled": true, "poll_ms": 250, "min_interval_ms": 500
   },
-  "camera": { "device": "/dev/video0", "width": 640, "height": 480, "fps": 10 }
+  "camera": { "device": "/dev/video0", "width": 640, "height": 480, "fps": 10 },
+  "screen": { "stripe": 0.08, "fps": 10, "width_bands": 0 }   // DS-184, source "screen"
 }
 ```
 
@@ -124,6 +126,17 @@ region** (`frame`/`rect`/`mode`/`columns`/`brightness`, exactly as before — or
 With `"order": "by_grid_x"` (alias `"by_grid_x_bands"`) and `"mode": "band"`, the
 i-th of N resolved modules (ordered by facing grid column) gets the i-th of N
 horizontal bands of the source frame: facing band i is rect `[i/N, 0, 1/N, 1]`.
+
+### The `screen` frame (DS-184)
+
+With `"source": "screen"` the pipeline samples the monitor's bottom stripe (default
+bottom 8% of the primary output, `screen.stripe`) instead of the deck panel. The
+stripe is facing-oriented, so `"frame": "screen"` band rects use rot 0 and
+`order: "by_grid_x"` maps the i-th module by facing grid column to the i-th of N
+horizontal stripe bands: deck-left = screen-left, because the deck sits directly
+under the monitor. `screen.width_bands` overrides the band count for non-grid-x
+band assignments on the screen frame. This drives the base rim, knob bands, and
+the dial/keys screen brightness from what is actually on the monitor.
 The grid column encodes facing x in both base orientations (the daemon transposes
 the grid when the base is vertical), so deck-left = screen-left. The source frame
 is raw module-local, so each facing band rect is mapped into raw frame coords by
@@ -160,8 +173,13 @@ placement (handy to debug a seating).
 - `src/ws.rs` — minimal async WebSocket client for `/preview/ws` (hand-rolled RFC 6455
   + base64, same style as the daemon's server side in `preview.rs`).
 - `src/source.rs` — `ScreenFrames` (polls the `frame` op per target, decodes the
-  base64 JPEG/PNG with the `image` crate) and `Camera` (ffmpeg rawvideo pipe,
-  `kill_on_drop`, respawn backoff).
+  base64 JPEG/PNG with the `image` crate), `Camera` (ffmpeg rawvideo pipe,
+  `kill_on_drop`, respawn backoff), and `ScreenSource` (DS-184: captures the bottom
+  stripe of the primary monitor. Backend detection runs at startup in this order:
+  wf-recorder on Wayland KDE, then `ffmpeg -f pipewire`, then `ffmpeg -f x11grab`
+  with DISPLAY. Geometry comes from `wlr-randr`/`xrandr`, cropped with
+  `crop=iw:ih*stripe:0:ih*(1-stripe)`; if no backend works it warns once and falls
+  back to the keys panel frames).
 - `src/writer.rs` — latest-wins offer slot drained at `writer_hz` as ONE `set`
   transaction per frame (port of salon-deck's `ColourWriter`: unchanged values
   skipped, ≤ `max_sets_per_frame` per drain, remainder stays pending).

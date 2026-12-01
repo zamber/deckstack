@@ -12,13 +12,18 @@ use crate::selector::{SelKind, Selector};
 use crate::watch::WatchCfg;
 use serde::{Deserialize, Serialize};
 
-/// Frame source: deck screen frames over `/preview/ws` (default) or a camera.
+/// Frame source: deck screen frames over `/preview/ws` (default), the monitor's
+/// bottom stripe via a screen capture (DS-184), or a camera.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum SourceKind {
     /// Poll the `frame` op of the daemon's read-only preview WS for `targets`.
     #[default]
     ScreenFrames,
+    /// DS-184: capture the bottom stripe of the primary monitor (wf-recorder /
+    /// ffmpeg pipewire / ffmpeg x11grab, detected at runtime). The stripe is
+    /// facing-oriented, so band rects use rot 0 for this frame.
+    Screen,
     /// `ffmpeg -f v4l2 … -f rawvideo` pipe from a camera device.
     Camera,
 }
@@ -126,6 +131,36 @@ impl Default for CameraCfg {
     }
 }
 
+/// DS-184 screen source settings (source = `screen`): capture the bottom stripe
+/// of the primary monitor and treat it as the `screen` frame.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScreenCfg {
+    /// Bottom fraction of the screen height to capture, default 0.08 (bottom 8%).
+    #[serde(default = "default_stripe")]
+    pub stripe: f64,
+    /// Capture rate requested from the recorder, default 10 fps.
+    #[serde(default = "default_fps")]
+    pub fps: u32,
+    /// Band count override for `band`-mode assignments on the `screen` frame when
+    /// the selector does not order by grid x; 0 = use the assignment's `columns`.
+    #[serde(default)]
+    pub width_bands: usize,
+}
+
+fn default_stripe() -> f64 {
+    0.08
+}
+
+impl Default for ScreenCfg {
+    fn default() -> Self {
+        Self {
+            stripe: default_stripe(),
+            fps: default_fps(),
+            width_bands: 0,
+        }
+    }
+}
+
 /// The whole ambilight config (`<data-dir>/ambilight.json`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
@@ -181,6 +216,9 @@ pub struct Config {
     pub watch: WatchCfg,
     #[serde(default)]
     pub camera: CameraCfg,
+    /// DS-184 screen-capture source settings (source = `screen`).
+    #[serde(default)]
+    pub screen: ScreenCfg,
 }
 
 fn default_max_writes_per_sec() -> u32 {
@@ -278,6 +316,7 @@ impl Default for Config {
             max_writes_per_sec: default_max_writes_per_sec(),
             watch: WatchCfg::default(),
             camera: CameraCfg::default(),
+            screen: ScreenCfg::default(),
         }
     }
 }
@@ -345,9 +384,25 @@ impl Config {
         if self.watch.enabled && self.watch.poll_ms < 20 {
             return Err("watch.poll_ms must be >= 20".into());
         }
+        if self.source == SourceKind::Screen {
+            if !(0.01..=0.5).contains(&self.screen.stripe) {
+                return Err(format!(
+                    "screen.stripe {} out of range 0.01..=0.5",
+                    self.screen.stripe
+                ));
+            }
+            if self.screen.fps == 0 || self.screen.fps > 60 {
+                return Err(format!(
+                    "screen.fps {} out of range 1..=60",
+                    self.screen.fps
+                ));
+            }
+        }
         for t in &self.targets {
             if !valid_frame_target(t) {
-                return Err(format!("bad frame target {t:?} (keys | dial | key:0-14)"));
+                return Err(format!(
+                    "bad frame target {t:?} (keys | dial | key:0-14 | screen)"
+                ));
             }
         }
         if self.assignments.is_empty() {
@@ -364,7 +419,7 @@ impl Config {
             };
             if frame != "camera" && !valid_frame_target(frame) {
                 return Err(format!(
-                    "assignment {i}: bad frame {frame:?} (keys | dial | key:0-14 | camera)"
+                    "assignment {i}: bad frame {frame:?} (keys | dial | key:0-14 | screen | camera)"
                 ));
             }
             for v in rect {
@@ -442,10 +497,10 @@ impl Config {
     }
 }
 
-/// S6 frame-target vocabulary (`keys` | `dial` | `key:<0-14>`).
+/// Frame-target vocabulary (`keys` | `dial` | `key:<0-14>` | `screen`).
 pub fn valid_frame_target(t: &str) -> bool {
     match t {
-        "keys" | "dial" => true,
+        "keys" | "dial" | "screen" => true,
         _ => t
             .strip_prefix("key:")
             .and_then(|n| n.parse::<u32>().ok())

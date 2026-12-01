@@ -8,7 +8,7 @@
 
 use ds_ambilight::pipeline::frame_module_rot;
 use ds_ambilight::selector::{Order, SelKind, Selector};
-use ds_ambilight::{Brightness, Config, Pipeline, Region, RegionMode, SourceKind};
+use ds_ambilight::{Brightness, Config, Pipeline, Region, RegionMode, ScreenCfg, SourceKind};
 use ds_ipc::frames::limits::MAX_PAYLOAD_BYTES;
 use ds_ipc::frames::{write_frame, Frame, FrameFormat, FrameMeta, DSCTL_MAGIC};
 use ds_vdev::{HubConfig, VdevServer};
@@ -280,6 +280,7 @@ fn selector(kind: SelKind, slot: Option<&str>, order: Option<Order>) -> Selector
 fn test_config(port: u16) -> Config {
     let cfg = Config {
         source: SourceKind::ScreenFrames,
+        screen: ScreenCfg::default(),
         preview_port: Some(port),
         poll_hz: 10.0,
         targets: vec!["keys".into()],
@@ -1007,6 +1008,7 @@ fn stripes_png(w: u32, h: u32, bands: &[[u8; 3]]) -> Vec<u8> {
 fn ds181_config(port: u16) -> Config {
     let cfg = Config {
         source: SourceKind::ScreenFrames,
+        screen: ScreenCfg::default(),
         preview_port: Some(port),
         poll_hz: 10.0,
         targets: vec!["keys".into()],
@@ -1222,4 +1224,238 @@ async fn ds181_by_grid_x_bands_follow_facing_x_and_survive_keys_rot_change() {
         (15..=100).contains(&bri_b),
         "keys brightness in range: {bri_b} (phase A was {bri_a})"
     );
+}
+
+/// DS-184: a raw rgb24 stripe file stands in for the monitor bottom stripe
+/// (test hook DS_AMBILIGHT_SCREEN_CMD/DS_AMBILIGHT_SCREEN_GEOM), fed through the
+/// screen source. Config source = "screen", assignments target base (average),
+/// knobs (band by_grid_x), dial and keys (average luminance).
+fn ds184_screen_config(port: u16) -> Config {
+    let mk = |kind: SelKind, order: Option<Order>, mode: RegionMode, bri: Brightness| Region {
+        frame: "screen".into(),
+        rect: [0.0, 0.0, 1.0, 1.0],
+        mode,
+        columns: 1,
+        brightness: bri,
+        controls: vec![],
+        selector: Some(selector(kind, None, order)),
+    };
+    let cfg = Config {
+        source: SourceKind::Screen,
+        screen: ScreenCfg {
+            stripe: 0.08,
+            fps: 10,
+            width_bands: 0,
+        },
+        preview_port: Some(port),
+        poll_hz: 10.0,
+        targets: vec!["screen".into()],
+        assignments: vec![
+            mk(SelKind::Base, None, RegionMode::Average, Brightness::Peak),
+            mk(
+                SelKind::Knobs,
+                Some(Order::ByGridX),
+                RegionMode::Band,
+                Brightness::Peak,
+            ),
+            mk(
+                SelKind::Dial,
+                None,
+                RegionMode::Average,
+                Brightness::Luminance,
+            ),
+            mk(
+                SelKind::Keys,
+                None,
+                RegionMode::Average,
+                Brightness::Luminance,
+            ),
+        ],
+        smoothing_alpha: 0.35,
+        jump_threshold: 60,
+        change_threshold: 8,
+        min_led_brightness: 4,
+        min_screen_brightness: 18,
+        screen_backlight_paths: vec![],
+        writer_hz: 20.0,
+        max_sets_per_frame: 24,
+        max_writes_per_sec: 30,
+        watch: Default::default(),
+        camera: Default::default(),
+    };
+    cfg.validate().unwrap();
+    cfg
+}
+
+/// 60x6 rgb24 stripe: left half `left`, right half `right`.
+fn stripe_raw(w: u32, h: u32, left: [u8; 3], right: [u8; 3]) -> Vec<u8> {
+    let mut v = Vec::with_capacity((w * h * 3) as usize);
+    for _y in 0..h {
+        for x in 0..w {
+            let c = if x < w / 2 { left } else { right };
+            v.extend_from_slice(&c);
+        }
+    }
+    v
+}
+
+/// DS-184 integration: source "screen" captures the monitor bottom stripe (here a
+/// looping raw file via the test hook). base led gets the stripe average, the knob
+/// ring gets facing-x bands (deck-left = screen-left), dial + keys brightness are
+/// driven by luminance. Rewriting the stripe recolours everything on the next ticks.
+#[tokio::test(flavor = "multi_thread")]
+async fn ds184_screen_stripe_drives_base_knob_bands_dial_keys() {
+    let _serial = SERIAL.lock().await;
+    let Some(_bin) = daemon_bin() else {
+        eprintln!("skip: target/debug/ds-daemon not built");
+        return;
+    };
+    let stack = Stack::start();
+    let dir = stack.dir();
+    let port = stack.port();
+    let mut c = connect_client(&dir);
+
+    // seat keys at 1-3-1 so the knobs module becomes placeable (same as DS-181 test)
+    ds_vdev::ctl::request(&stack.vdev_sock, "move keys 1-3-1").unwrap();
+    // dial@1-3-4 has no free cell in this seating; reseat it so SelKind::Dial
+    // resolves. Try candidate connectors until keys+knobs+dial are all placed.
+    let all_placed = |d: &Value| {
+        let o = d.as_object().unwrap();
+        let placed = |k: &str| {
+            o.values()
+                .any(|x| x["kind"] == json!(k) && x["placement"].is_object())
+        };
+        placed("knobs") && placed("dial") && placed("keys")
+    };
+    let mut seated = false;
+    for slot in ["4-2", "4-4", "3-1", "2-4", "4-1", "1-4", "2-1"] {
+        ds_vdev::ctl::request(&stack.vdev_sock, &format!("move dial {slot}")).unwrap();
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(3) {
+            if all_placed(&get_devices(&mut c)) {
+                seated = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if seated {
+            break;
+        }
+    }
+    assert!(seated, "no dial connector seats keys+knobs+dial together");
+    wait_devices(&mut c, Duration::from_secs(8), all_placed);
+
+    // fake screen source: loop the stripe raw file (60x6 rgb24 = 1080 bytes/frame)
+    let tmp = tempfile::tempdir().unwrap();
+    let raw = tmp.path().join("stripe.raw");
+    let red: [u8; 3] = [220, 30, 30];
+    let blue: [u8; 3] = [30, 30, 220];
+    std::fs::write(&raw, stripe_raw(60, 6, red, blue)).unwrap();
+    std::env::set_var(
+        "DS_AMBILIGHT_SCREEN_CMD",
+        format!("while true; do cat {}; sleep 0.05; done", raw.display()),
+    );
+    std::env::set_var("DS_AMBILIGHT_SCREEN_GEOM", "60x6");
+
+    let mut pipeline = Pipeline::new(
+        ds184_screen_config(port),
+        &dir.join("daemon.sock"),
+        &dir.join("token"),
+    )
+    .unwrap();
+    wait_map(&pipeline, Duration::from_secs(8), |m| {
+        let placed = |k: &str| {
+            m.devices
+                .values()
+                .any(|d| d.kind == k && d.placement.is_some())
+        };
+        placed("knobs") && placed("dial") && placed("keys")
+    });
+
+    // one tick so the placement version bump re-resolves against the dial reseat
+    tick_and_drain(&mut pipeline).await;
+    let rp = pipeline.resolved_paths();
+    assert_eq!(rp[0].as_ref().unwrap().as_slice(), ["/controls/base/led"]);
+    assert_eq!(
+        rp[1].as_ref().unwrap().as_slice(),
+        [
+            "/controls/knobs/0/led",
+            "/controls/knobs/1/led",
+            "/controls/knobs/2/led"
+        ]
+    );
+    assert_eq!(
+        rp[2].as_ref().unwrap().as_slice(),
+        ["/controls/dial/brightness"]
+    );
+    assert_eq!(rp[3].as_ref().unwrap().len(), 15);
+
+    // tick until the stripe lands: base = stripe average, knobs = x bands
+    let mut base = None;
+    let mut knobs = None;
+    for _ in 0..15 {
+        tick_and_drain(&mut pipeline).await;
+        let b = get_value(&mut c, "/controls/base/led").and_then(|v| color_of(&v));
+        let k = knobs_rgb(&mut c);
+        if let (Some(b), Some(k)) = (b, k) {
+            base = Some(b);
+            knobs = Some(k);
+            // stripe avg of left red / right blue halves
+            if close(b, (125, 30, 125), 45)
+                && close(k[0], (220, 30, 30), 45)
+                && close(k[2], (30, 30, 220), 45)
+            {
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    let base = base.expect("base led written from the screen stripe");
+    let knobs = knobs.expect("knob leds written from the screen stripe");
+    assert!(
+        close(base, (125, 30, 125), 45),
+        "base led = stripe average, got {base:?}"
+    );
+    assert!(
+        close(knobs[0], (220, 30, 30), 45) && close(knobs[2], (30, 30, 220), 45),
+        "knob bands follow screen x (left red -> knob0, right blue -> knob2), got {knobs:?}"
+    );
+    let dial_bri = get_value(&mut c, "/controls/dial/brightness")
+        .and_then(|v| v.as_u64())
+        .expect("dial brightness written");
+    assert!((15..=100).contains(&dial_bri), "dial brightness {dial_bri}");
+    let keys_bri = get_value(&mut c, "/controls/keys/0/brightness")
+        .and_then(|v| v.as_u64())
+        .expect("keys brightness written");
+    assert!((15..=100).contains(&keys_bri), "keys brightness {keys_bri}");
+
+    // recolour the stripe to solid green; everything must follow without reload
+    let green: [u8; 3] = [30, 200, 30];
+    std::fs::write(&raw, stripe_raw(60, 6, green, green)).unwrap();
+    let mut base = None;
+    let mut knobs = None;
+    for _ in 0..15 {
+        tick_and_drain(&mut pipeline).await;
+        let b = get_value(&mut c, "/controls/base/led").and_then(|v| color_of(&v));
+        let k = knobs_rgb(&mut c);
+        if let (Some(b), Some(k)) = (b, k) {
+            base = Some(b);
+            knobs = Some(k);
+            if close(b, (30, 200, 30), 45) && close(k[0], (30, 200, 30), 45) {
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert!(
+        close(base.unwrap(), (30, 200, 30), 45),
+        "base led follows the recoloured stripe, got {base:?}"
+    );
+    assert!(
+        close(knobs.unwrap()[0], (30, 200, 30), 45),
+        "knob0 follows the recoloured stripe, got {knobs:?}"
+    );
+
+    std::env::remove_var("DS_AMBILIGHT_SCREEN_CMD");
+    std::env::remove_var("DS_AMBILIGHT_SCREEN_GEOM");
 }

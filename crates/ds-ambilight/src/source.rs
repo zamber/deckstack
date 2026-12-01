@@ -212,6 +212,349 @@ impl Camera {
     }
 }
 
+/// DS-184 screen-capture backend: grab the bottom stripe of the primary monitor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScreenBackend {
+    /// wf-recorder on a Wayland (KDE) session.
+    WfRecorder,
+    /// ffmpeg -f pipewire (Wayland screen share node).
+    Pipewire,
+    /// ffmpeg -f x11grab (X11 / XWayland).
+    X11Grab,
+}
+
+/// Pure backend detection, in the required order: wf-recorder (Wayland KDE) ->
+/// ffmpeg pipewire -> ffmpeg x11grab (X11). `ffmpeg_inputs` are the demuxer names
+/// ffmpeg advertises (from `ffmpeg -demuxers`).
+pub fn detect_backend(
+    has_wf_recorder: bool,
+    wayland_session: bool,
+    ffmpeg_inputs: &[String],
+    has_display: bool,
+) -> Option<ScreenBackend> {
+    if has_wf_recorder && wayland_session {
+        return Some(ScreenBackend::WfRecorder);
+    }
+    if wayland_session && ffmpeg_inputs.iter().any(|f| f == "pipewire") {
+        return Some(ScreenBackend::Pipewire);
+    }
+    if ffmpeg_inputs.iter().any(|f| f == "x11grab") && has_display {
+        return Some(ScreenBackend::X11Grab);
+    }
+    None
+}
+
+fn on_path(name: &str) -> bool {
+    std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).any(|d| d.join(name).is_file()))
+        .unwrap_or(false)
+}
+
+fn wayland_session() -> bool {
+    std::env::var_os("WAYLAND_DISPLAY").is_some()
+        || std::env::var("XDG_SESSION_TYPE")
+            .map(|v| v == "wayland")
+            .unwrap_or(false)
+}
+
+/// Demuxer names this ffmpeg build advertises (one `ffmpeg -demuxers` run).
+fn ffmpeg_demuxers() -> Vec<String> {
+    let out = std::process::Command::new("ffmpeg")
+        .args(["-hide_banner", "-demuxers"])
+        .output();
+    let mut v = Vec::new();
+    if let Ok(o) = out {
+        for line in String::from_utf8_lossy(&o.stdout).lines() {
+            // " D  pipewire        PipeWire capture"
+            let mut it = line.split_whitespace();
+            let _flags = it.next();
+            if let Some(name) = it.next() {
+                v.push(name.to_string());
+            }
+        }
+    }
+    v
+}
+
+fn probe_backend() -> Option<ScreenBackend> {
+    detect_backend(
+        on_path("wf-recorder"),
+        wayland_session(),
+        &ffmpeg_demuxers(),
+        std::env::var_os("DISPLAY").is_some(),
+    )
+}
+
+/// Parse `wlr-randr --json`: first enabled output with a current mode ->
+/// (x, y, w, h).
+pub fn parse_wlr_json(text: &str) -> Option<(i64, i64, u32, u32)> {
+    let v: serde_json::Value = serde_json::from_str(text).ok()?;
+    for o in v.as_array()? {
+        if o.get("enabled").and_then(|e| e.as_bool()) != Some(true) {
+            continue;
+        }
+        let cm = o.get("current_mode")?;
+        let w = cm.get("width")?.as_u64()? as u32;
+        let h = cm.get("height")?.as_u64()? as u32;
+        let pos = o.get("position").and_then(|p| p.as_object())?;
+        let x = pos.get("x").and_then(|x| x.as_i64()).unwrap_or(0);
+        let y = pos.get("y").and_then(|y| y.as_i64()).unwrap_or(0);
+        return Some((x, y, w, h));
+    }
+    None
+}
+
+/// Parse `xrandr` output: the primary (else first connected) output line
+/// "DP-1 connected primary 3440x1440+0+0 ..." -> (x, y, w, h).
+pub fn parse_xrandr(text: &str) -> Option<(i64, i64, u32, u32)> {
+    let mut first = None;
+    for line in text.lines() {
+        if !line.contains(" connected") {
+            continue;
+        }
+        let mut it = line.split_whitespace();
+        let _name = it.next()?;
+        let _conn = it.next()?;
+        let rest: Vec<&str> = it.collect();
+        // geometry token: "3440x1440+0+0"
+        let geom = rest.iter().find_map(|tok| {
+            let mut parts = tok.split('+');
+            let wh = parts.next()?;
+            let x: i64 = parts.next()?.parse().ok()?;
+            let y: i64 = parts.next()?.parse().ok()?;
+            let (w, h) = wh.split_once('x')?;
+            Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?, x, y))
+        });
+        if let Some((w, h, x, y)) = geom {
+            if rest.contains(&"primary") {
+                return Some((x, y, w, h));
+            }
+            if first.is_none() {
+                first = Some((x, y, w, h));
+            }
+        }
+    }
+    first
+}
+
+/// Primary screen geometry (x, y, w, h): wlr-randr on Wayland, xrandr otherwise.
+pub fn screen_geometry() -> Option<(i64, i64, u32, u32)> {
+    if wayland_session() {
+        if let Ok(o) = std::process::Command::new("wlr-randr")
+            .arg("--json")
+            .output()
+        {
+            if let Some(g) = parse_wlr_json(&String::from_utf8_lossy(&o.stdout)) {
+                return Some(g);
+            }
+        }
+    }
+    if let Ok(o) = std::process::Command::new("xrandr").output() {
+        if let Some(g) = parse_xrandr(&String::from_utf8_lossy(&o.stdout)) {
+            return Some(g);
+        }
+    }
+    None
+}
+
+/// The ffmpeg crop filter for the bottom `stripe` fraction of the input frame:
+/// `crop=iw:ih*stripe:0:ih*(1-stripe)`.
+pub fn stripe_crop_filter(stripe: f64) -> String {
+    format!("crop=iw:ih*{stripe}:0:ih*(1-{stripe})")
+}
+
+/// Stripe pixel geometry: (y0, height) of the bottom stripe in a frame of height h.
+pub fn stripe_pixels(h: u32, stripe: f64) -> (u32, u32) {
+    let hs = ((h as f64) * stripe).round().max(1.0) as u32;
+    (h - hs.min(h), hs.min(h))
+}
+
+/// First pipewire node with media.class Video/Source (screen share), from pw-dump.
+pub fn parse_pw_dump(text: &str) -> Option<u64> {
+    let v: serde_json::Value = serde_json::from_str(text).ok()?;
+    for n in v.as_array()? {
+        let class = n
+            .pointer("/info/media.class")
+            .and_then(|c| c.as_str())
+            .unwrap_or("");
+        if class == "Video/Source" {
+            return n.get("id").and_then(|i| i.as_u64());
+        }
+    }
+    None
+}
+
+/// The full spawn argv for a backend: capture the primary screen and emit the
+/// bottom stripe as rawvideo rgb24 on stdout.
+pub fn backend_command(
+    backend: ScreenBackend,
+    geom: (i64, i64, u32, u32),
+    stripe: f64,
+    fps: u32,
+) -> Vec<String> {
+    let (x, y, w, h) = geom;
+    let _ = (x, y);
+    let crop = stripe_crop_filter(stripe);
+    let display = std::env::var("DISPLAY").unwrap_or_else(|_| ":0".to_string());
+    match backend {
+        ScreenBackend::X11Grab => vec![
+            "ffmpeg".into(),
+            "-loglevel".into(),
+            "error".into(),
+            "-f".into(),
+            "x11grab".into(),
+            "-framerate".into(),
+            fps.to_string(),
+            "-video_size".into(),
+            format!("{w}x{h}"),
+            "-i".into(),
+            format!("{display}+{x},{y}"),
+            "-vf".into(),
+            crop,
+            "-f".into(),
+            "rawvideo".into(),
+            "-pix_fmt".into(),
+            "rgb24".into(),
+            "pipe:1".into(),
+        ],
+        ScreenBackend::Pipewire => {
+            let node = std::process::Command::new("pw-dump")
+                .output()
+                .ok()
+                .and_then(|o| parse_pw_dump(&String::from_utf8_lossy(&o.stdout)))
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "default".to_string());
+            vec![
+                "ffmpeg".into(),
+                "-loglevel".into(),
+                "error".into(),
+                "-f".into(),
+                "pipewire".into(),
+                "-framerate".into(),
+                fps.to_string(),
+                "-i".into(),
+                node,
+                "-vf".into(),
+                crop,
+                "-f".into(),
+                "rawvideo".into(),
+                "-pix_fmt".into(),
+                "rgb24".into(),
+                "pipe:1".into(),
+            ]
+        }
+        // wf-recorder has no crop; pipe its full-screen rawvideo through an ffmpeg
+        // crop (best-effort pix_fmt, converted to rgb24)
+        ScreenBackend::WfRecorder => vec![
+            "sh".into(),
+            "-c".into(),
+            format!(
+                "wf-recorder --codec rawvideo --stdout 2>/dev/null | ffmpeg -loglevel error -f rawvideo -pix_fmt bgr0 -s {w}x{h} -r {fps} -i - -vf {crop} -f rawvideo -pix_fmt rgb24 pipe:1"
+            ),
+        ],
+    }
+}
+
+/// DS-184 screen source: a subprocess piping rawvideo rgb24 of the monitor's
+/// bottom stripe. The stripe is FACING-oriented, so the pipeline maps band rects
+/// with rot 0 for the "screen" frame (see frame_module_rot). Test hook:
+/// `DS_AMBILIGHT_SCREEN_CMD` (spawn this instead of the detected backend) and
+/// `DS_AMBILIGHT_SCREEN_GEOM` ("WxH" stripe size override).
+pub struct ScreenSource {
+    cmd: Vec<String>,
+    w: u32,
+    h: u32,
+    child: Option<Child>,
+    frame_bytes: usize,
+    retry_at: Option<std::time::Instant>,
+}
+
+impl ScreenSource {
+    pub fn start(cfg: &crate::config::ScreenCfg) -> Result<Self, String> {
+        // test/override hook
+        if let Ok(cmd) = std::env::var("DS_AMBILIGHT_SCREEN_CMD") {
+            let geom = std::env::var("DS_AMBILIGHT_SCREEN_GEOM")
+                .ok()
+                .and_then(|g| {
+                    let (w, h) = g.split_once('x')?;
+                    Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?))
+                })
+                .unwrap_or((480, 24));
+            let (w, h) = geom;
+            return Ok(Self {
+                cmd: vec!["sh".into(), "-c".into(), cmd],
+                w,
+                h,
+                child: None,
+                frame_bytes: (w as usize) * (h as usize) * 3,
+                retry_at: None,
+            });
+        }
+        let backend = probe_backend().ok_or(
+            "no screen capture backend found (want wf-recorder on Wayland, else ffmpeg pipewire, else ffmpeg x11grab with DISPLAY)",
+        )?;
+        let geom = screen_geometry()
+            .ok_or("cannot determine primary screen geometry (wlr-randr/xrandr)")?;
+        let (_, _, w, h) = geom;
+        let (_, hs) = stripe_pixels(h, cfg.stripe);
+        let cmd = backend_command(backend, geom, cfg.stripe, cfg.fps);
+        Ok(Self {
+            cmd,
+            w,
+            h: hs,
+            child: None,
+            frame_bytes: (w as usize) * (hs as usize) * 3,
+            retry_at: None,
+        })
+    }
+
+    async fn spawn(&mut self) -> std::io::Result<()> {
+        let mut c = Command::new(&self.cmd[0]);
+        c.args(&self.cmd[1..])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        let child = c.spawn()?;
+        self.child = Some(child);
+        Ok(())
+    }
+
+    /// Read one stripe frame. `None` on EOF/error (respawn with backoff).
+    pub async fn sample(&mut self) -> Option<Frame> {
+        if self.child.is_none() {
+            if let Some(at) = self.retry_at {
+                if std::time::Instant::now() < at {
+                    return None;
+                }
+            }
+            if self.spawn().await.is_err() {
+                self.retry_at = Some(std::time::Instant::now() + Duration::from_secs(2));
+                return None;
+            }
+        }
+        let mut child = self.child.take().unwrap();
+        let mut stdout = child.stdout.take().unwrap();
+        let mut buf = vec![0u8; self.frame_bytes];
+        let read = tokio::time::timeout(Duration::from_secs(2), stdout.read_exact(&mut buf)).await;
+        match read {
+            Ok(Ok(_)) => {
+                child.stdout = Some(stdout);
+                self.child = Some(child);
+                Some(Frame {
+                    w: self.w,
+                    h: self.h,
+                    rgb: buf,
+                })
+            }
+            _ => {
+                let _ = child.kill().await;
+                self.retry_at = Some(std::time::Instant::now() + Duration::from_secs(2));
+                None
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -258,5 +601,94 @@ mod tests {
             "{p:?}"
         );
         assert!(decode_wire(b"not an image").is_none());
+    }
+
+    // DS-184: screen capture backend detection and stripe geometry
+
+    fn inputs(names: &[&str]) -> Vec<String> {
+        names.iter().map(|n| n.to_string()).collect()
+    }
+
+    #[test]
+    fn ds184_detect_backend_order() {
+        // wf-recorder wins on a Wayland session
+        assert_eq!(
+            detect_backend(true, true, &inputs(&["x11grab", "pipewire"]), true),
+            Some(ScreenBackend::WfRecorder)
+        );
+        // no wf-recorder -> ffmpeg pipewire on Wayland
+        assert_eq!(
+            detect_backend(false, true, &inputs(&["x11grab", "pipewire"]), true),
+            Some(ScreenBackend::Pipewire)
+        );
+        // no pipewire demuxer -> x11grab when DISPLAY is set
+        assert_eq!(
+            detect_backend(false, true, &inputs(&["x11grab"]), true),
+            Some(ScreenBackend::X11Grab)
+        );
+        // x11grab without DISPLAY: nothing
+        assert_eq!(
+            detect_backend(false, false, &inputs(&["x11grab"]), false),
+            None
+        );
+        // Wayland session but no capture demuxer and no DISPLAY: nothing
+        assert_eq!(detect_backend(false, true, &inputs(&["v4l2"]), false), None);
+        // X11 session (no wayland): straight to x11grab
+        assert_eq!(
+            detect_backend(false, false, &inputs(&["x11grab"]), true),
+            Some(ScreenBackend::X11Grab)
+        );
+    }
+
+    #[test]
+    fn ds184_stripe_crop_and_pixels() {
+        assert_eq!(stripe_crop_filter(0.08), "crop=iw:ih*0.08:0:ih*(1-0.08)");
+        // 1440-high screen, 8% stripe -> 115 px tall at the bottom (y0 = 1325)
+        assert_eq!(stripe_pixels(1440, 0.08), (1325, 115));
+        assert_eq!(stripe_pixels(272, 0.5), (136, 136));
+        // degenerate stripe still yields >= 1 px
+        assert_eq!(stripe_pixels(10, 0.01).1, 1);
+    }
+
+    #[test]
+    fn ds184_parse_xrandr_primary_and_fallback() {
+        let text = "Screen 0: minimum 320 x 200, current 3440 x 1440, maximum 16384 x 16384\n                    HDMI-1 disconnected (normal left inverted right x axis y axis)\n                    DP-1 connected primary 3440x1440+0+0 (normal left inverted right x axis y axis) 527mm x 296mm\n                    DP-2 connected 1920x1080+3440+180 (normal left inverted right x axis y axis) 509mm x 286mm\n";
+        assert_eq!(parse_xrandr(text), Some((0, 0, 3440, 1440)));
+        // no primary marker -> first connected output
+        let text2 = "DP-1 connected 1920x1080+3440+180 (normal left)\nDP-2 connected 2560x1440+0+0 (normal left)\n";
+        assert_eq!(parse_xrandr(text2), Some((3440, 180, 1920, 1080)));
+        assert_eq!(parse_xrandr("nothing connected"), None);
+    }
+
+    #[test]
+    fn ds184_parse_wlr_json() {
+        let text = r#"[{"name":"DP-1","enabled":true,
+            "current_mode":{"width":3440,"height":1440,"refresh":60000},
+            "position":{"x":0,"y":0}},
+            {"name":"HDMI-1","enabled":false}]"#;
+        assert_eq!(parse_wlr_json(text), Some((0, 0, 3440, 1440)));
+        assert_eq!(parse_wlr_json(r#"[{"name":"X","enabled":false}]"#), None);
+    }
+
+    #[test]
+    fn ds184_parse_pw_dump_video_source() {
+        let text = r#"[{"id":41,"info":{"media.class":"Audio/Source"}},
+                        {"id":57,"info":{"media.class":"Video/Source"}}]"#;
+        assert_eq!(parse_pw_dump(text), Some(57));
+        assert_eq!(
+            parse_pw_dump(r#"[{"id":41,"info":{"media.class":"Stream/Output/Audio"}}]"#),
+            None
+        );
+    }
+
+    #[test]
+    fn ds184_backend_command_x11grab_crops_stripe() {
+        let cmd = backend_command(ScreenBackend::X11Grab, (0, 0, 3440, 1440), 0.08, 10);
+        let joined = cmd.join(" ");
+        assert!(joined.contains("-f x11grab"), "{joined}");
+        assert!(joined.contains("-video_size 3440x1440"), "{joined}");
+        assert!(joined.contains("crop=iw:ih*0.08:0:ih*(1-0.08)"), "{joined}");
+        assert!(joined.contains("-pix_fmt rgb24"), "{joined}");
+        assert!(joined.ends_with("pipe:1"), "{joined}");
     }
 }

@@ -31,7 +31,7 @@ pub mod watch;
 pub mod writer;
 pub mod ws;
 
-pub use config::{Brightness, Config, Region, RegionMode, SourceKind};
+pub use config::{Brightness, Config, Region, RegionMode, ScreenCfg, SourceKind};
 pub use pipeline::Pipeline;
 pub use placement::{PlacementClient, PlacementMap};
 pub use selector::{Order, Palette, SelKind, Selector};
