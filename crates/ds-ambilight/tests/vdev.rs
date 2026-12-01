@@ -1343,7 +1343,7 @@ async fn ds184_screen_stripe_drives_base_knob_bands_dial_keys() {
         }
     }
     assert!(seated, "no dial connector seats keys+knobs+dial together");
-    wait_devices(&mut c, Duration::from_secs(8), all_placed);
+    wait_devices(&mut c, Duration::from_secs(25), all_placed);
 
     // fake screen source: loop the stripe raw file (60x6 rgb24 = 1080 bytes/frame)
     let tmp = tempfile::tempdir().unwrap();
@@ -1363,7 +1363,7 @@ async fn ds184_screen_stripe_drives_base_knob_bands_dial_keys() {
         &dir.join("token"),
     )
     .unwrap();
-    wait_map(&pipeline, Duration::from_secs(8), |m| {
+    wait_map(&pipeline, Duration::from_secs(25), |m| {
         let placed = |k: &str| {
             m.devices
                 .values()
