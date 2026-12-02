@@ -14,13 +14,14 @@ use crate::limits::ServerConfig;
 use crate::message::{Request, Response};
 use crate::paths;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::fs;
 use std::io::BufReader;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -103,6 +104,18 @@ impl Connection {
         crate::message::validate_server_message(value)?;
         send_raw(self, value)
     }
+
+    /// Shut down both halves of the socket. Called by the server when the connection's
+    /// read loop ends: any `Connection` clones still held elsewhere (bus sinks, store
+    /// watchers not yet reaped — DS-185) then fail fast on their next write instead of
+    /// blocking on a dead peer. The fds themselves are released when the last clone
+    /// drops; reaping the holders is the handler's job via [`Handler::on_disconnect`].
+    pub fn close(&self) {
+        let _ = self.inner.timeout_stream.shutdown(std::net::Shutdown::Both);
+        if let Ok(w) = self.inner.writer.lock() {
+            let _ = w.get_ref().shutdown(std::net::Shutdown::Both);
+        }
+    }
 }
 
 fn send_raw(conn: &Connection, value: &Value) -> Result<(), IpcError> {
@@ -123,6 +136,70 @@ pub trait Handler: Send + Sync + 'static {
     /// Answer one post-auth request. The server overwrites the response's `id` with the
     /// request's id before sending.
     fn handle(&self, conn: &Connection, req: &Request) -> Response;
+
+    /// Called once when the connection's read loop has ended (EOF, I/O error, idle
+    /// timeout, or a fatal protocol error) and just before the server drops its own
+    /// handle and calls [`Connection::close`]. A handler that registered per-connection
+    /// resources keyed by `conn.id()` (bus subscriptions, store watchers — their sinks
+    /// hold `Connection` clones) MUST release them here: the cloned writer/timeout
+    /// streams are 2 fds each, and without reaping they stay open for the life of the
+    /// process (DS-185: the daemon hit EMFILE at 1022/1024 fds after 2 days).
+    fn on_disconnect(&self, _conn: &Connection) {}
+}
+
+/// Process fd snapshot: `(open fds, soft limit)` read from `/proc/self/fd` and
+/// `/proc/self/limits` ("Max open files"). Linux-only; elsewhere `(0, None)`.
+pub fn process_fd_stats() -> (usize, Option<usize>) {
+    let open = std::fs::read_dir("/proc/self/fd")
+        .map(|d| d.count())
+        .unwrap_or(0);
+    let soft = std::fs::read_to_string("/proc/self/limits")
+        .ok()
+        .and_then(|text| {
+            text.lines()
+                .find(|l| l.starts_with("Max open files"))
+                .and_then(|l| l.split_whitespace().nth(3))
+                .and_then(|v| v.parse::<usize>().ok())
+        });
+    (open, soft)
+}
+
+static LAST_FD_WARN: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// DS-185 guard: log a rate-limited warning (≤ 1/min) when open fds reach 70% of the
+/// soft limit, so a leak is visible in the daemon log long before accept() starts
+/// failing with EMFILE. `tag` names the accept loop ("ds-ipc" / "preview").
+pub fn maybe_warn_fd_budget(tag: &str) {
+    let (open, soft) = process_fd_stats();
+    let Some(soft) = soft else { return };
+    if open * 10 < soft * 7 {
+        return;
+    }
+    let mut last = LAST_FD_WARN.lock().unwrap();
+    if last.is_some_and(|t| t.elapsed() < Duration::from_secs(60)) {
+        return;
+    }
+    *last = Some(Instant::now());
+    eprintln!(
+        "ds-ipc: WARNING ({tag}): {open} open fds >= 70% of the {soft} soft limit —          a connection/fd leak is likely (DS-185 guard)"
+    );
+}
+
+static LIVE_SERVERS: OnceLock<Mutex<HashMap<PathBuf, Arc<AtomicUsize>>>> = OnceLock::new();
+
+fn live_servers() -> &'static Mutex<HashMap<PathBuf, Arc<AtomicUsize>>> {
+    LIVE_SERVERS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Total live control-plane connections across every bound [`Server`] in this process
+/// (published in `/telemetry/process`; DS-185 guard).
+pub fn live_control_connections() -> usize {
+    live_servers()
+        .lock()
+        .unwrap()
+        .values()
+        .map(|c| c.load(Ordering::SeqCst))
+        .sum()
 }
 
 /// Cached token set with a rotation generation counter. The token files are re-read
@@ -223,13 +300,20 @@ impl Server {
         }
         let listener = UnixListener::bind(socket_path)?;
         fs::set_permissions(socket_path, fs::Permissions::from_mode(0o600))?;
+        let live = Arc::new(AtomicUsize::new(0));
+        // Register the live-connection counter so `live_control_connections()` can
+        // report it (DS-185 telemetry).
+        live_servers()
+            .lock()
+            .unwrap()
+            .insert(socket_path.to_path_buf(), Arc::clone(&live));
         Ok(Self {
             listener,
             socket_path: socket_path.to_path_buf(),
             config,
             token_dir: token_dir.to_path_buf(),
             cache: Arc::new(Mutex::new(TokenCache::new())),
-            live: Arc::new(AtomicUsize::new(0)),
+            live,
             next_conn_id: Arc::new(AtomicU64::new(1)),
         })
     }
@@ -303,6 +387,7 @@ fn accept_loop<H: Handler>(
     for stream in listener.incoming() {
         match stream {
             Ok(stream) => {
+                maybe_warn_fd_budget("ds-ipc");
                 if live.fetch_add(1, Ordering::SeqCst) >= config.max_connections {
                     // At the connection cap (§5): refuse; the client sees EOF.
                     live.fetch_sub(1, Ordering::SeqCst);
@@ -318,36 +403,48 @@ fn accept_loop<H: Handler>(
                 let _ = thread::Builder::new()
                     .name(format!("ds-ipc-conn-{id}"))
                     .spawn(move || {
-                        handle_connection(stream, id, config, token_dir, cache, handler);
+                        if let Some(conn) =
+                            handle_connection(stream, id, config, token_dir, cache, &*handler)
+                        {
+                            // DS-185: let the handler reap per-connection resources (bus
+                            // subs, store watchers) that hold `Connection` clones, then
+                            // shut the socket down so any stragglers fail fast.
+                            handler.on_disconnect(&conn);
+                            conn.close();
+                        }
                         live.fetch_sub(1, Ordering::SeqCst);
                     });
             }
             Err(e) => {
+                maybe_warn_fd_budget("ds-ipc");
                 eprintln!("ds-ipc: accept error: {e}");
             }
         }
     }
 }
 
+/// Run one connection's request loop. Returns the live [`Connection`] when the loop
+/// ended after the handle was built (the caller then runs `on_disconnect` + `close`),
+/// or `None` when the socket could not even be cloned into reader/writer halves.
 fn handle_connection<H: Handler>(
     stream: UnixStream,
     id: u64,
     config: ServerConfig,
     token_dir: PathBuf,
     cache: Arc<Mutex<TokenCache>>,
-    handler: Arc<H>,
-) {
+    handler: &H,
+) -> Option<Connection> {
     // Instant revocation for new connections: refresh the token set before anything else.
     cache.lock().unwrap().refresh(&token_dir);
     let generation = cache.lock().unwrap().generation;
 
     let reader_stream = match stream.try_clone() {
         Ok(s) => s,
-        Err(_) => return,
+        Err(_) => return None,
     };
     let timeout_stream = match stream.try_clone() {
         Ok(s) => s,
-        Err(_) => return,
+        Err(_) => return None,
     };
     if let Some(t) = config.idle_timeout {
         let _ = stream.set_read_timeout(Some(t));
@@ -418,7 +515,7 @@ fn handle_connection<H: Handler>(
                     &config,
                     &token_dir,
                     &cache,
-                    &handler,
+                    handler,
                     &mut welcomed,
                 );
                 let fatal = resp
@@ -434,6 +531,7 @@ fn handle_connection<H: Handler>(
             }
         }
     }
+    Some(conn)
 }
 
 /// Force the correlation id onto a response (the server owns it).
@@ -450,7 +548,7 @@ fn dispatch<H: Handler>(
     config: &ServerConfig,
     token_dir: &Path,
     cache: &Arc<Mutex<TokenCache>>,
-    handler: &Arc<H>,
+    handler: &H,
     welcomed: &mut bool,
 ) -> Response {
     let id = req.id();

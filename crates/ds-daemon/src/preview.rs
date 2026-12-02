@@ -17,6 +17,8 @@
 //!   shows the action docs from the aggregate of [`crate::actions_meta`]);
 //! - `/preview/api/action-metadata` → 200 `application/json` — the action-metadata
 //!   aggregate (`schemas/action-metadata.json/v1`);
+//! - `/preview/api/process` → 200 `application/json` — DS-185 guard: fd budget
+//!   (`open_fds`, `fd_soft_limit`, `fd_warn`) and live connection counts.
 //! - `/preview/api/state` → 200 `application/json` — `{rev, controls, bindings,
 //!   plugins, devices}` snapshot;
 //! - `/preview/ws` → WebSocket upgrade: `preview.hello` + `preview.snapshot` on
@@ -45,7 +47,7 @@ use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -372,6 +374,8 @@ impl PreviewServer {
         while !self.shutdown.get() {
             match listener.accept() {
                 Ok((stream, _addr)) => {
+                    ds_ipc::server::maybe_warn_fd_budget("preview");
+                    PREVIEW_LIVE.fetch_add(1, Ordering::SeqCst);
                     let srv = Arc::clone(self);
                     let _ = std::thread::Builder::new()
                         .name("ds-preview-conn".into())
@@ -380,7 +384,10 @@ impl PreviewServer {
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     std::thread::sleep(ACCEPT_POLL);
                 }
-                Err(_) => std::thread::sleep(ACCEPT_POLL),
+                Err(_) => {
+                    ds_ipc::server::maybe_warn_fd_budget("preview");
+                    std::thread::sleep(ACCEPT_POLL);
+                }
             }
         }
     }
@@ -393,6 +400,8 @@ impl PreviewServer {
     // ---- one HTTP connection ----------------------------------------------------
 
     fn handle_conn(self: &Arc<Self>, mut stream: TcpStream) {
+        // DS-185: count this connection for its whole lifetime (every return path).
+        let _live_guard = PreviewLiveGuard;
         let _ = stream.set_read_timeout(Some(HTTP_READ_TIMEOUT));
         let _ = stream.set_nodelay(true);
         let Some((method, raw_path, headers)) = read_head(&mut stream) else {
@@ -478,6 +487,9 @@ impl PreviewServer {
             "/preview/api/state" => {
                 let snap = self.snapshot();
                 respond_json(&mut stream, 200, &snap);
+            }
+            "/preview/api/process" => {
+                respond_json(&mut stream, 200, &process_status());
             }
             "/preview/ws" => {
                 let upgrade = header("upgrade").unwrap_or_default().to_ascii_lowercase();
@@ -820,6 +832,41 @@ impl PreviewServer {
 
 static NEXT_CONN: AtomicU64 = AtomicU64::new(1);
 
+/// DS-185: live /preview HTTP/WS connections in this process (reported in
+/// `/telemetry/process` via the frame-service sampler).
+static PREVIEW_LIVE: AtomicUsize = AtomicUsize::new(0);
+
+/// Live preview connections right now (DS-185 guard).
+pub fn preview_live_connections() -> usize {
+    PREVIEW_LIVE.load(Ordering::SeqCst)
+}
+
+/// DS-185 guard, served at `GET /preview/api/process`: the process fd budget
+/// (`open_fds`, `fd_soft_limit`, `fd_warn` at ≥ 70% of the soft limit) and the live
+/// connection counts. The `/telemetry/*` tree is schema-locked to
+/// `streams|frames|router`, so the process-level guard lives on the preview API;
+/// the accept loops additionally log a rate-limited warning at the same threshold.
+pub fn process_status() -> Value {
+    let (open_fds, soft) = ds_ipc::server::process_fd_stats();
+    json!({
+        "open_fds": open_fds,
+        "fd_soft_limit": soft,
+        "fd_warn": soft.is_some_and(|s| open_fds * 10 >= s * 7),
+        "control_connections": ds_ipc::server::live_control_connections(),
+        "preview_connections": preview_live_connections(),
+        "sampled_at": crate::lifecycle::rfc3339_utc(crate::lifecycle::now_secs()),
+    })
+}
+
+/// Decrements [`PREVIEW_LIVE`] on drop, so every `handle_conn` return path counts.
+struct PreviewLiveGuard;
+
+impl Drop for PreviewLiveGuard {
+    fn drop(&mut self) {
+        PREVIEW_LIVE.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 fn err_reply(id: Option<Value>, code: &str, message: &str) -> Value {
     let mut r = json!({"op": "error", "error": {"code": code, "message": message}});
     if let Some(id) = id {
@@ -1155,6 +1202,31 @@ mod tests {
             port,
             &format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n{auth}Connection: close\r\n\r\n"),
         )
+    }
+
+    #[test]
+    fn process_endpoint_reports_fd_budget_and_live_connections() {
+        // DS-185 guard: GET /preview/api/process exposes the fd budget and the live
+        // connection counters (the /telemetry/* tree is schema-locked, so the
+        // process-level guard lives here).
+        let (tmp, srv, state, st, _bus) = boot();
+        let token = token_of(&tmp);
+        let port = srv.port();
+        let (status, body) = get(port, "/preview/api/process", Some(&token), "127.0.0.1");
+        assert_eq!(status, 200, "{body}");
+        let v: Value = serde_json::from_str(&body).unwrap();
+        assert!(v["open_fds"].as_u64().unwrap() > 0, "{v}");
+        assert!(v["fd_soft_limit"].as_u64().unwrap() > 0, "{v}");
+        assert!(v.get("fd_warn").is_some(), "{v}");
+        // other lib tests may hold live connections in this shared process, so only
+        // check presence/type here; exact baseline behaviour is covered by
+        // tests/ds185_fd_leak.rs in its own process
+        assert!(v["control_connections"].as_u64().is_some(), "{v}");
+        assert!(v["preview_connections"].as_u64().is_some(), "{v}");
+        assert!(v.get("sampled_at").is_some(), "{v}");
+        srv.cleanup();
+        state.stop();
+        st.join().unwrap();
     }
 
     #[test]

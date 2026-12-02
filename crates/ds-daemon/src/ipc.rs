@@ -25,7 +25,8 @@ use ds_ipc::message::{Request, Response};
 use ds_ipc::server::{Connection, Handler};
 use ds_state::{Op, Transaction};
 use serde_json::{json, Value};
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 /// Static daemon status fields reported by `daemon status`.
 #[derive(Debug, Clone)]
@@ -51,6 +52,24 @@ pub struct DaemonHandler {
     shutdown: Shutdown,
     status: StatusInfo,
     server_name: String,
+    /// DS-185: per-connection subscription registry, keyed by `conn.id()`. Bus sinks
+    /// and store watchers hold `Connection` clones (2 socket fds each); when the
+    /// connection dies, `on_disconnect` reaps the entries here or those fds leak for
+    /// the life of the process (the EMFILE bug).
+    subs_by_conn: Mutex<HashMap<u64, ConnSubs>>,
+    /// Refcount of direct store (`/telemetry/*`) subscriptions per pattern, so the
+    /// store subscription is removed only when the last subscribed connection leaves.
+    store_refs: Mutex<HashMap<String, usize>>,
+}
+
+/// What one connection subscribed to (DS-185 reap registry).
+#[derive(Default)]
+struct ConnSubs {
+    /// Bus subscription wire patterns (reaped via `Bus::unsubscribe_wire`).
+    bus_wires: Vec<String>,
+    /// Direct store (`/telemetry/*`) subscription patterns (reaped via
+    /// `StateHandle::unsubscribe` when the last holder disconnects).
+    store_patterns: Vec<String>,
 }
 
 impl DaemonHandler {
@@ -72,6 +91,68 @@ impl DaemonHandler {
             shutdown,
             status,
             server_name,
+            subs_by_conn: Mutex::new(HashMap::new()),
+            store_refs: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Record a bus subscription of `conn_id` (DS-185).
+    fn track_bus(&self, conn_id: u64, wire: &str) {
+        self.subs_by_conn
+            .lock()
+            .unwrap()
+            .entry(conn_id)
+            .or_default()
+            .bus_wires
+            .push(wire.to_string());
+    }
+
+    /// Record a direct store subscription of `conn_id` (DS-185).
+    fn track_store(&self, conn_id: u64, pattern: &str) {
+        self.subs_by_conn
+            .lock()
+            .unwrap()
+            .entry(conn_id)
+            .or_default()
+            .store_patterns
+            .push(pattern.to_string());
+        *self
+            .store_refs
+            .lock()
+            .unwrap()
+            .entry(pattern.to_string())
+            .or_insert(0) += 1;
+    }
+
+    /// Drop a bus subscription record (explicit `unsubscribe` op; DS-185).
+    fn untrack_bus(&self, conn_id: u64, wire: &str) {
+        if let Some(subs) = self.subs_by_conn.lock().unwrap().get_mut(&conn_id) {
+            subs.bus_wires.retain(|w| w != wire);
+        }
+    }
+
+    /// Drop a store subscription record (explicit `unsubscribe` op; DS-185).
+    fn untrack_store(&self, conn_id: u64, pattern: &str) {
+        if let Some(subs) = self.subs_by_conn.lock().unwrap().get_mut(&conn_id) {
+            subs.store_patterns.retain(|p| p != pattern);
+        }
+        self.release_store_ref(pattern);
+    }
+
+    /// Decrement the pattern refcount; returns true when it hit zero (last holder).
+    fn release_store_ref(&self, pattern: &str) -> bool {
+        let mut refs = self.store_refs.lock().unwrap();
+        match refs.get_mut(pattern) {
+            Some(n) => {
+                *n = n.saturating_sub(1);
+                if *n == 0 {
+                    refs.remove(pattern);
+                    true
+                } else {
+                    false
+                }
+            }
+            None => false,
         }
     }
 
@@ -320,6 +401,7 @@ impl Handler for DaemonHandler {
                     // served directly by the state store, exactly as before.
                     match self.state.subscribe(pattern, conn.clone()) {
                         Ok(sub_id) => {
+                            self.track_store(conn.id(), pattern);
                             Response::ok(id, json!({"subscribed": pattern, "id": sub_id}))
                         }
                         Err(e) => Response::error(id, e),
@@ -328,15 +410,17 @@ impl Handler for DaemonHandler {
                     match Pattern::parse_wire(pattern) {
                         Ok(pat) => {
                             let wire = pat.as_wire();
+                            let wire_pattern = wire.clone();
                             let sub_id = self.bus.subscribe(
                                 pat,
                                 Some(conn.id()),
                                 wire.clone(),
                                 Arc::new(IpcSink {
                                     conn: conn.clone(),
-                                    wire_pattern: wire,
+                                    wire_pattern,
                                 }),
                             );
+                            self.track_bus(conn.id(), &wire);
                             Response::ok(id, json!({"subscribed": pattern, "id": sub_id}))
                         }
                         Err(e) => Response::error(id, e),
@@ -350,16 +434,37 @@ impl Handler for DaemonHandler {
                 if pattern == "/telemetry" || pattern.starts_with("/telemetry/") {
                     match self.state.unsubscribe(pattern) {
                         Ok(removed) => {
+                            self.untrack_store(conn.id(), pattern);
                             Response::ok(id, json!({"unsubscribed": pattern, "removed": removed}))
                         }
                         Err(e) => Response::error(id, e),
                     }
                 } else {
                     let removed = self.bus.unsubscribe_wire(conn.id(), pattern);
+                    if removed {
+                        self.untrack_bus(conn.id(), pattern);
+                    }
                     Response::ok(id, json!({"unsubscribed": pattern, "removed": removed}))
                 }
             }
             _ => self.dispatch(req),
+        }
+    }
+
+    /// DS-185: the connection is gone — reap everything it subscribed to. Bus sinks
+    /// and store watchers hold `Connection` clones (writer + timeout stream = 2 fds
+    /// per connection); until they are removed here those fds never close, which is
+    /// what drove the live daemon to EMFILE.
+    fn on_disconnect(&self, conn: &Connection) {
+        let subs = self.subs_by_conn.lock().unwrap().remove(&conn.id());
+        let Some(subs) = subs else { return };
+        for wire in &subs.bus_wires {
+            self.bus.unsubscribe_wire(conn.id(), wire);
+        }
+        for pattern in &subs.store_patterns {
+            if self.release_store_ref(pattern) {
+                let _ = self.state.unsubscribe(pattern);
+            }
         }
     }
 }
@@ -628,6 +733,86 @@ mod tests {
         // first message must be hello -> E_VERSION
         let v: Value = serde_json::from_str(l.trim()).unwrap();
         assert_eq!(v["error"]["code"], json!("E_VERSION"));
+
+        state.stop();
+        st.join().unwrap();
+    }
+
+    /// DS-185: when a subscribed connection disconnects, its bus subscriptions must be
+    /// reaped via `Handler::on_disconnect` — the IpcSink holds a `Connection` clone
+    /// (writer + timeout stream = 2 socket fds) that otherwise leaks until process
+    /// exit (the live daemon hit EMFILE this way). The fd-level repro lives in
+    /// `tests/ds185_fd_leak.rs` (isolated process); this checks the reap itself.
+    #[test]
+    fn disconnect_reaps_bus_subscriptions() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixStream;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("data");
+        lifecycle::prepare_data_dir(&dir).unwrap();
+        let token = lifecycle::ensure_token(&dir).unwrap();
+        let bus = Bus::new();
+        let (state, st) = crate::state::StateTask::spawn(Store::fresh(), None, bus.clone());
+        let status = StatusInfo {
+            pid: std::process::id(),
+            device: "none".into(),
+            started_ms: lifecycle::now_ms(),
+            device_status: Arc::new(std::sync::Mutex::new(Some("none".into()))),
+        };
+        let handler = Arc::new(DaemonHandler::new(
+            state.clone(),
+            bus.clone(),
+            Shutdown::manual(),
+            status,
+            crate::server_name(),
+        ));
+        let config = ds_ipc::ServerConfig {
+            server_name: crate::server_name(),
+            idle_timeout: Some(std::time::Duration::from_secs(5)),
+            ..ds_ipc::ServerConfig::default()
+        };
+        let server = ds_ipc::Server::bind(&dir.join("daemon.sock"), &dir, config).unwrap();
+        let _accept = server.start(handler).unwrap();
+
+        // the binding engine subscribes to the bus itself; measure the baseline
+        let base = bus.subscriber_count();
+
+        let stream = UnixStream::connect(dir.join("daemon.sock")).unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut w = stream;
+        let mut send = |v: Value| {
+            let mut line = serde_json::to_vec(&v).unwrap();
+            line.push(b'\n');
+            w.write_all(&line).unwrap();
+            w.flush().unwrap();
+        };
+        let recv = |reader: &mut BufReader<UnixStream>| -> Value {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            serde_json::from_str(line.trim()).unwrap()
+        };
+        send(json!({"id": 0, "op": "hello", "protocol": 1, "client": "ds185"}));
+        assert_eq!(recv(&mut reader)["ok"], json!(true));
+        send(json!({"id": 1, "op": "auth", "token": token, "scope": "admin"}));
+        assert_eq!(recv(&mut reader)["ok"], json!(true));
+        send(json!({"id": 2, "op": "subscribe", "path": "/controls"}));
+        assert_eq!(recv(&mut reader)["ok"], json!(true));
+        send(json!({"id": 3, "op": "subscribe", "path": "/deck/device/*"}));
+        assert_eq!(recv(&mut reader)["ok"], json!(true));
+        assert_eq!(bus.subscriber_count(), base + 2);
+
+        drop(reader);
+        drop(w); // client gone
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while bus.subscriber_count() > base && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(
+            bus.subscriber_count(),
+            base,
+            "DS-185: dead connection's bus subscriptions were not reaped"
+        );
 
         state.stop();
         st.join().unwrap();
