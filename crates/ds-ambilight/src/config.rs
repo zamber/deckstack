@@ -138,25 +138,34 @@ pub struct ScreenCfg {
     /// Bottom fraction of the screen height to capture, default 0.08 (bottom 8%).
     #[serde(default = "default_stripe")]
     pub stripe: f64,
-    /// Capture rate requested from the recorder, default 10 fps.
-    #[serde(default = "default_fps")]
+    /// Capture rate, default 5 Hz (D-Bus screenshots are slower than video).
+    #[serde(default = "default_screen_fps")]
     pub fps: u32,
     /// Band count override for `band`-mode assignments on the `screen` frame when
     /// the selector does not order by grid x; 0 = use the assignment's `columns`.
     #[serde(default)]
     pub width_bands: usize,
+    /// DS-188: explicit backend override ("kwin-screenshot" | "wf-recorder" |
+    /// "pipewire" | "x11grab" | "kmsgrab"). kmsgrab is ONLY reachable through
+    /// this field, never auto-detected.
+    #[serde(default)]
+    pub backend: Option<String>,
 }
 
 fn default_stripe() -> f64 {
     0.08
+}
+fn default_screen_fps() -> u32 {
+    5
 }
 
 impl Default for ScreenCfg {
     fn default() -> Self {
         Self {
             stripe: default_stripe(),
-            fps: default_fps(),
+            fps: default_screen_fps(),
             width_bands: 0,
+            backend: None,
         }
     }
 }
@@ -425,6 +434,13 @@ impl Config {
                     "screen.fps {} out of range 1..=60",
                     self.screen.fps
                 ));
+            }
+            if let Some(b) = &self.screen.backend {
+                if crate::source::ScreenBackend::from_config(b).is_none() {
+                    return Err(format!(
+                        "screen.backend {b:?} unknown (kwin-screenshot | wf-recorder | pipewire | x11grab | kmsgrab)"
+                    ));
+                }
             }
         }
         for t in &self.targets {

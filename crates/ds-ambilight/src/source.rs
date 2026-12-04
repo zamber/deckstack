@@ -212,49 +212,129 @@ impl Camera {
     }
 }
 
-/// DS-184 screen-capture backend: grab the bottom stripe of the primary monitor.
+/// DS-184/DS-188 screen-capture backend: grab the bottom stripe of the primary
+/// monitor / workspace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScreenBackend {
-    /// wf-recorder on a Wayland (KDE) session.
+    /// DS-188: native KWin capture on Wayland via D-Bus
+    /// `org.kde.KWin.ScreenShot2.CaptureWorkspace` (raw BGRA into a caller fd).
+    KwinScreenshot,
+    /// wf-recorder on a non-KDE Wayland session (explicit config only).
     WfRecorder,
     /// ffmpeg -f pipewire (Wayland screen share node).
     Pipewire,
-    /// ffmpeg -f x11grab (X11 / XWayland).
+    /// ffmpeg -f x11grab (X11 session, or XWayland with DISPLAY set).
     X11Grab,
+    /// ffmpeg -f kmsgrab — explicitly configured last resort only.
+    Kmsgrab,
 }
 
-/// Pure backend detection, in the required order: wf-recorder (Wayland KDE) ->
-/// ffmpeg pipewire -> ffmpeg x11grab (X11). `ffmpeg_inputs` are the demuxer names
-/// ffmpeg advertises (from `ffmpeg -demuxers`).
+impl ScreenBackend {
+    /// Config-name (kebab-case) of the backend.
+    pub fn name(self) -> &'static str {
+        match self {
+            ScreenBackend::KwinScreenshot => "kwin-screenshot",
+            ScreenBackend::WfRecorder => "wf-recorder",
+            ScreenBackend::Pipewire => "pipewire",
+            ScreenBackend::X11Grab => "x11grab",
+            ScreenBackend::Kmsgrab => "kmsgrab",
+        }
+    }
+
+    /// Parse an explicit `screen.backend` config value (kmsgrab is ONLY
+    /// reachable through this — never auto-detected).
+    pub fn from_config(s: &str) -> Option<Self> {
+        Some(match s {
+            "kwin-screenshot" => ScreenBackend::KwinScreenshot,
+            "wf-recorder" => ScreenBackend::WfRecorder,
+            "pipewire" => ScreenBackend::Pipewire,
+            "x11grab" => ScreenBackend::X11Grab,
+            "kmsgrab" => ScreenBackend::Kmsgrab,
+            _ => return None,
+        })
+    }
+}
+
+/// Login session kind, from the environment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Session {
+    Wayland,
+    X11,
+    Other,
+}
+
+pub fn session_kind() -> Session {
+    match std::env::var("XDG_SESSION_TYPE").as_deref() {
+        Ok("wayland") => Session::Wayland,
+        Ok("x11") => Session::X11,
+        _ => {
+            if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+                Session::Wayland
+            } else if std::env::var_os("DISPLAY").is_some() {
+                Session::X11
+            } else {
+                Session::Other
+            }
+        }
+    }
+}
+
+/// Pure backend detection, DS-188 order: (a) Wayland + KWin -> kwin-screenshot;
+/// (b) Wayland otherwise -> ffmpeg pipewire when the demuxer exists; (c) X11
+/// session -> ffmpeg x11grab; kmsgrab is never auto-detected (explicit config
+/// only). NOTE: no "assume XWayland :0 on Wayland" — x11grab requires a real
+/// DISPLAY, because the XWayland root on KDE Wayland is black.
 pub fn detect_backend(
-    has_wf_recorder: bool,
-    wayland_session: bool,
+    session: Session,
+    kwin_running: bool,
     ffmpeg_inputs: &[String],
     has_display: bool,
 ) -> Option<ScreenBackend> {
-    if has_wf_recorder && wayland_session {
-        return Some(ScreenBackend::WfRecorder);
+    let has = |name: &str| ffmpeg_inputs.iter().any(|f| f == name);
+    match session {
+        Session::Wayland => {
+            if kwin_running {
+                return Some(ScreenBackend::KwinScreenshot);
+            }
+            if has("pipewire") {
+                return Some(ScreenBackend::Pipewire);
+            }
+            if has("x11grab") && has_display {
+                return Some(ScreenBackend::X11Grab);
+            }
+            None
+        }
+        Session::X11 => {
+            if has("x11grab") && has_display {
+                Some(ScreenBackend::X11Grab)
+            } else {
+                None
+            }
+        }
+        Session::Other => None,
     }
-    if wayland_session && ffmpeg_inputs.iter().any(|f| f == "pipewire") {
-        return Some(ScreenBackend::Pipewire);
-    }
-    if ffmpeg_inputs.iter().any(|f| f == "x11grab") && has_display {
-        return Some(ScreenBackend::X11Grab);
+}
+
+/// Resolve the unique bus name that owns the well-known
+/// `org.kde.KWin.ScreenShot2` name, from `busctl --user list` output. The
+/// well-known `org.kde.KWin` name is owned by kwin_wayland_wrapper, which does
+/// NOT export /org/kde/KWin/ScreenShot2 — the object lives on the kwin_wayland
+/// unique name (first column of its bus-list line), so we must call that.
+pub fn parse_screenshot2_owner(bus_list_text: &str) -> Option<String> {
+    for line in bus_list_text.lines() {
+        if line.contains("org.kde.KWin.ScreenShot2") {
+            // the owner's unique name is the first ":N.MM" token on that line
+            if let Some(unique) = line.split_whitespace().find(|t| t.starts_with(':')) {
+                return Some(unique.to_string());
+            }
+        }
     }
     None
 }
 
-fn on_path(name: &str) -> bool {
-    std::env::var_os("PATH")
-        .map(|p| std::env::split_paths(&p).any(|d| d.join(name).is_file()))
-        .unwrap_or(false)
-}
-
-fn wayland_session() -> bool {
-    std::env::var_os("WAYLAND_DISPLAY").is_some()
-        || std::env::var("XDG_SESSION_TYPE")
-            .map(|v| v == "wayland")
-            .unwrap_or(false)
+/// Whether KWin's ScreenShot2 interface is available on the user bus.
+pub fn parse_bus_has_kwin(text: &str) -> bool {
+    parse_screenshot2_owner(text).is_some()
 }
 
 /// Parse `ffmpeg -demuxers` output into the demuxer names. The flags field is a
@@ -282,16 +362,24 @@ fn ffmpeg_demuxers() -> Vec<String> {
     }
 }
 
-fn probe_backend() -> Option<ScreenBackend> {
-    let wayland = wayland_session();
-    // KDE/Wayland sessions always run XWayland, so when DISPLAY is unset (e.g. a
-    // systemd user unit) assume the default :0 — backend_command does the same.
-    let has_display = std::env::var_os("DISPLAY").is_some() || wayland;
+fn screenshot2_owner() -> Option<String> {
+    std::process::Command::new("busctl")
+        .args(["--user", "list"])
+        .output()
+        .ok()
+        .and_then(|o| parse_screenshot2_owner(&String::from_utf8_lossy(&o.stdout)))
+}
+
+fn probe_backend(cfg: &crate::config::ScreenCfg) -> Option<ScreenBackend> {
+    // explicit config override wins (the only way to select kmsgrab)
+    if let Some(b) = &cfg.backend {
+        return ScreenBackend::from_config(b);
+    }
     detect_backend(
-        on_path("wf-recorder"),
-        wayland,
+        session_kind(),
+        screenshot2_owner().is_some(),
         &ffmpeg_demuxers(),
-        has_display,
+        std::env::var_os("DISPLAY").is_some(),
     )
 }
 
@@ -349,7 +437,7 @@ pub fn parse_xrandr(text: &str) -> Option<(i64, i64, u32, u32)> {
 
 /// Primary screen geometry (x, y, w, h): wlr-randr on Wayland, xrandr otherwise.
 pub fn screen_geometry() -> Option<(i64, i64, u32, u32)> {
-    if wayland_session() {
+    if session_kind() == Session::Wayland {
         if let Ok(o) = std::process::Command::new("wlr-randr")
             .arg("--json")
             .output()
@@ -394,8 +482,8 @@ pub fn parse_pw_dump(text: &str) -> Option<u64> {
     None
 }
 
-/// The full spawn argv for a backend: capture the primary screen and emit the
-/// bottom stripe as rawvideo rgb24 on stdout.
+/// The full spawn argv for an ffmpeg-style backend: capture the primary screen
+/// and emit the bottom stripe as rawvideo rgb24 on stdout.
 pub fn backend_command(
     backend: ScreenBackend,
     geom: (i64, i64, u32, u32),
@@ -462,21 +550,216 @@ pub fn backend_command(
                 "wf-recorder --codec rawvideo --stdout 2>/dev/null | ffmpeg -loglevel error -f rawvideo -pix_fmt bgr0 -s {w}x{h} -r {fps} -i - -vf {crop} -f rawvideo -pix_fmt rgb24 pipe:1"
             ),
         ],
+        // explicit last resort only: DRM/KMS grab (needs root/video group)
+        ScreenBackend::Kmsgrab => vec![
+            "ffmpeg".into(),
+            "-loglevel".into(),
+            "error".into(),
+            "-f".into(),
+            "kmsgrab".into(),
+            "-i".into(),
+            "/dev/dri/card1".into(),
+            "-vf".into(),
+            crop,
+            "-f".into(),
+            "rawvideo".into(),
+            "-pix_fmt".into(),
+            "rgb24".into(),
+            "pipe:1".into(),
+        ],
+        // DS-188: the KWin path does not use backend_command (per-shot busctl call)
+        ScreenBackend::KwinScreenshot => Vec::new(),
     }
 }
 
-/// DS-184 screen source: a subprocess piping rawvideo rgb24 of the monitor's
-/// bottom stripe. The stripe is FACING-oriented, so the pipeline maps band rects
-/// with rot 0 for the "screen" frame (see frame_module_rot). Test hook:
-/// `DS_AMBILIGHT_SCREEN_CMD` (spawn this instead of the detected backend) and
-/// `DS_AMBILIGHT_SCREEN_GEOM` ("WxH" stripe size override).
+/// Parsed busctl `CaptureWorkspace` reply:
+/// `a{sv} 6 "format" u 16 "height" u 1440 ... "stride" u 13760 "type" s "raw" ... "width" u 3440`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShotInfo {
+    pub w: u32,
+    pub h: u32,
+    pub stride: u32,
+    /// true when the pipe carries raw BGRA (stride bytes/row), false for PNG
+    pub raw: bool,
+}
+
+pub fn parse_shot_reply(text: &str) -> Option<ShotInfo> {
+    let get_u = |key: &str| -> Option<u32> {
+        let pat = format!("\"{key}\" u ");
+        let i = text.find(&pat)? + pat.len();
+        let rest = &text[i..];
+        let end = rest
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(rest.len());
+        rest[..end].parse().ok()
+    };
+    let raw = text.contains("\"type\" s \"raw\"");
+    Some(ShotInfo {
+        w: get_u("width")?,
+        h: get_u("height")?,
+        stride: get_u("stride")?,
+        raw,
+    })
+}
+
+/// Crop the bottom `stripe` rows of an rgb24 frame (PNG path).
+pub fn frame_bottom_stripe(f: &Frame, stripe: f64) -> Frame {
+    let (y0, hs) = stripe_pixels(f.h, stripe);
+    let mut rgb = Vec::with_capacity(f.w as usize * hs as usize * 3);
+    for y in y0..f.h {
+        let row = &f.rgb[y as usize * f.w as usize * 3..(y as usize + 1) * f.w as usize * 3];
+        rgb.extend_from_slice(row);
+    }
+    Frame { w: f.w, h: hs, rgb }
+}
+
+/// DS-188: convert a KWin raw BGRA workspace buffer (stride bytes per row) into
+/// an rgb24 `Frame` of the bottom `stripe` rows. KWin writes BGRA (QImage
+/// Format_BGRA8888), alpha 0xFF on an opaque screen.
+pub fn kwin_stripe_frame(buf: &[u8], w: u32, h: u32, stride: u32, stripe: f64) -> Option<Frame> {
+    let (y0, hs) = stripe_pixels(h, stripe);
+    if stride < w * 4 || buf.len() < stride as usize * h as usize {
+        return None;
+    }
+    let mut rgb = Vec::with_capacity(w as usize * hs as usize * 3);
+    for y in y0..h {
+        let row = &buf[y as usize * stride as usize..(y as usize + 1) * stride as usize];
+        for x in 0..w as usize {
+            let p = &row[x * 4..x * 4 + 4];
+            rgb.extend_from_slice(&[p[2], p[1], p[0]]); // BGRA -> RGB
+        }
+    }
+    Some(Frame { w, h: hs, rgb })
+}
+
+/// DS-188: one KWin ScreenShot2 workspace capture per sample. The method
+/// signature is `CaptureWorkspace a{sv}h -> a{sv}`: the CLIENT passes its own
+/// pipe write-end as the fd (busctl forwards its fd 3, which the shell points at
+/// a temp file), and KWin streams the image into it. The reply line on stdout
+/// carries width/height/stride/type. The reply arrives BEFORE the image is fully
+/// written, so the shell keeps fd 3 open (`sleep`) and we poll the file until it
+/// is complete (raw: stride*height bytes; PNG: size stable), then kill the child.
+/// The destination is the UNIQUE bus name owning org.kde.KWin.ScreenShot2 (the
+/// well-known org.kde.KWin name belongs to kwin_wayland_wrapper, which does not
+/// export the object).
+struct KwinShots {
+    stripe: f64,
+    dest: String,
+    shot: std::path::PathBuf,
+    dir: std::path::PathBuf,
+}
+
+impl Drop for KwinShots {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+impl KwinShots {
+    fn new(stripe: f64) -> Result<Self, String> {
+        let dest = screenshot2_owner()
+            .ok_or("org.kde.KWin.ScreenShot2 not on the user bus (is KWin running?)")?;
+        let dir = std::env::temp_dir().join(format!(
+            "ds-ambilight-kwin-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+        Ok(Self {
+            stripe,
+            dest,
+            shot: dir.join("shot.bin"),
+            dir,
+        })
+    }
+
+    async fn sample(&mut self) -> Option<Frame> {
+        let _ = std::fs::remove_file(&self.shot);
+        let mut child = Command::new("sh")
+            .arg("-c")
+            .arg(
+                "exec 3>\"$0\"; busctl --user call \"$1\" /org/kde/KWin/ScreenShot2 \
+                 org.kde.KWin.ScreenShot2 CaptureWorkspace a{sv}h 1 include-cursor b false 3; \
+                 sleep 5",
+            )
+            .arg(&self.shot)
+            .arg(&self.dest)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .ok()?;
+        let mut stdout = child.stdout.take()?;
+        let mut line = String::new();
+        let read = tokio::time::timeout(
+            Duration::from_secs(10),
+            tokio::io::AsyncBufReadExt::read_line(
+                &mut tokio::io::BufReader::new(&mut stdout),
+                &mut line,
+            ),
+        )
+        .await;
+        let info = match read {
+            Ok(Ok(n)) if n > 0 => parse_shot_reply(&line)?,
+            _ => return None,
+        };
+        // wait until the image is fully written (KWin replies before finishing):
+        // raw => stride*height bytes; PNG => size unchanged for 400 ms
+        let start = std::time::Instant::now();
+        let mut last_len = 0u64;
+        let mut stable_since = std::time::Instant::now();
+        loop {
+            let len = std::fs::metadata(&self.shot).map(|m| m.len()).unwrap_or(0);
+            let done = if info.raw {
+                len >= info.stride as u64 * info.h as u64
+            } else {
+                if len != last_len {
+                    last_len = len;
+                    stable_since = std::time::Instant::now();
+                }
+                len > 0 && stable_since.elapsed() >= Duration::from_millis(400)
+            };
+            if done || start.elapsed() > Duration::from_secs(10) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let _ = child.kill().await;
+        let buf = std::fs::read(&self.shot).ok()?;
+        if info.raw {
+            kwin_stripe_frame(&buf, info.w, info.h, info.stride, self.stripe)
+        } else {
+            // PNG of the full workspace: decode, then crop the bottom stripe
+            let full = decode_wire(&buf)?;
+            Some(frame_bottom_stripe(&full, self.stripe))
+        }
+    }
+}
+
+/// DS-184/DS-188 screen source: the bottom stripe of the screen/workspace. Pipe
+/// backends stream rawvideo rgb24 from a subprocess; the KWin backend takes one
+/// D-Bus screenshot per sample. The stripe is FACING-oriented, so the pipeline
+/// maps band rects with rot 0 for the "screen" frame (see frame_module_rot).
+/// Test hook: `DS_AMBILIGHT_SCREEN_CMD` (spawn this instead of the detected
+/// backend) and `DS_AMBILIGHT_SCREEN_GEOM` ("WxH" stripe size override).
 pub struct ScreenSource {
-    cmd: Vec<String>,
-    w: u32,
-    h: u32,
-    child: Option<Child>,
-    frame_bytes: usize,
-    retry_at: Option<std::time::Instant>,
+    mode: ScreenMode,
+}
+
+enum ScreenMode {
+    Pipe {
+        cmd: Vec<String>,
+        w: u32,
+        h: u32,
+        child: Option<Child>,
+        frame_bytes: usize,
+        retry_at: Option<std::time::Instant>,
+    },
+    Kwin(KwinShots),
 }
 
 impl ScreenSource {
@@ -492,74 +775,95 @@ impl ScreenSource {
                 .unwrap_or((480, 24));
             let (w, h) = geom;
             return Ok(Self {
-                cmd: vec!["sh".into(), "-c".into(), cmd],
-                w,
-                h,
-                child: None,
-                frame_bytes: (w as usize) * (h as usize) * 3,
-                retry_at: None,
+                mode: ScreenMode::Pipe {
+                    cmd: vec!["sh".into(), "-c".into(), cmd],
+                    w,
+                    h,
+                    child: None,
+                    frame_bytes: (w as usize) * (h as usize) * 3,
+                    retry_at: None,
+                },
             });
         }
-        let backend = probe_backend().ok_or(
-            "no screen capture backend found (want wf-recorder on Wayland, else ffmpeg pipewire, else ffmpeg x11grab with DISPLAY)",
+        let backend = probe_backend(cfg).ok_or(
+            "no screen capture backend found (Wayland: KWin ScreenShot2 or ffmpeg pipewire; X11: ffmpeg x11grab; kmsgrab via screen.backend only)",
         )?;
+        if backend == ScreenBackend::KwinScreenshot {
+            return Ok(Self {
+                mode: ScreenMode::Kwin(KwinShots::new(cfg.stripe)?),
+            });
+        }
         let geom = screen_geometry()
             .ok_or("cannot determine primary screen geometry (wlr-randr/xrandr)")?;
         let (_, _, w, h) = geom;
         let (_, hs) = stripe_pixels(h, cfg.stripe);
         let cmd = backend_command(backend, geom, cfg.stripe, cfg.fps);
         Ok(Self {
-            cmd,
-            w,
-            h: hs,
-            child: None,
-            frame_bytes: (w as usize) * (hs as usize) * 3,
-            retry_at: None,
+            mode: ScreenMode::Pipe {
+                cmd,
+                w,
+                h: hs,
+                child: None,
+                frame_bytes: (w as usize) * (hs as usize) * 3,
+                retry_at: None,
+            },
         })
     }
 
-    async fn spawn(&mut self) -> std::io::Result<()> {
-        let mut c = Command::new(&self.cmd[0]);
-        c.args(&self.cmd[1..])
+    async fn spawn_pipe(cmd: &[String], slot: &mut Option<Child>) -> std::io::Result<()> {
+        let mut c = Command::new(&cmd[0]);
+        c.args(&cmd[1..])
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
             .kill_on_drop(true);
-        let child = c.spawn()?;
-        self.child = Some(child);
+        *slot = Some(c.spawn()?);
         Ok(())
     }
 
     /// Read one stripe frame. `None` on EOF/error (respawn with backoff).
     pub async fn sample(&mut self) -> Option<Frame> {
-        if self.child.is_none() {
-            if let Some(at) = self.retry_at {
-                if std::time::Instant::now() < at {
-                    return None;
+        match &mut self.mode {
+            ScreenMode::Kwin(k) => k.sample().await,
+            ScreenMode::Pipe {
+                cmd,
+                w,
+                h,
+                child,
+                frame_bytes,
+                retry_at,
+            } => {
+                if child.is_none() {
+                    if let Some(at) = retry_at {
+                        if std::time::Instant::now() < *at {
+                            return None;
+                        }
+                    }
+                    if Self::spawn_pipe(cmd, child).await.is_err() {
+                        *retry_at = Some(std::time::Instant::now() + Duration::from_secs(2));
+                        return None;
+                    }
                 }
-            }
-            if self.spawn().await.is_err() {
-                self.retry_at = Some(std::time::Instant::now() + Duration::from_secs(2));
-                return None;
-            }
-        }
-        let mut child = self.child.take().unwrap();
-        let mut stdout = child.stdout.take().unwrap();
-        let mut buf = vec![0u8; self.frame_bytes];
-        let read = tokio::time::timeout(Duration::from_secs(2), stdout.read_exact(&mut buf)).await;
-        match read {
-            Ok(Ok(_)) => {
-                child.stdout = Some(stdout);
-                self.child = Some(child);
-                Some(Frame {
-                    w: self.w,
-                    h: self.h,
-                    rgb: buf,
-                })
-            }
-            _ => {
-                let _ = child.kill().await;
-                self.retry_at = Some(std::time::Instant::now() + Duration::from_secs(2));
-                None
+                let mut ch = child.take().unwrap();
+                let mut stdout = ch.stdout.take().unwrap();
+                let mut buf = vec![0u8; *frame_bytes];
+                let read =
+                    tokio::time::timeout(Duration::from_secs(2), stdout.read_exact(&mut buf)).await;
+                match read {
+                    Ok(Ok(_)) => {
+                        ch.stdout = Some(stdout);
+                        *child = Some(ch);
+                        Some(Frame {
+                            w: *w,
+                            h: *h,
+                            rgb: buf,
+                        })
+                    }
+                    _ => {
+                        let _ = ch.kill().await;
+                        *retry_at = Some(std::time::Instant::now() + Duration::from_secs(2));
+                        None
+                    }
+                }
             }
         }
     }
@@ -620,34 +924,131 @@ mod tests {
     }
 
     #[test]
-    fn ds184_detect_backend_order() {
-        // wf-recorder wins on a Wayland session
+    fn ds188_detect_backend_order() {
+        use super::Session;
+        // (a) Wayland + KWin -> native kwin-screenshot (DS-188), regardless of
+        // ffmpeg demuxers or DISPLAY
         assert_eq!(
-            detect_backend(true, true, &inputs(&["x11grab", "pipewire"]), true),
-            Some(ScreenBackend::WfRecorder)
+            detect_backend(Session::Wayland, true, &inputs(&["x11grab"]), false),
+            Some(ScreenBackend::KwinScreenshot)
         );
-        // no wf-recorder -> ffmpeg pipewire on Wayland
         assert_eq!(
-            detect_backend(false, true, &inputs(&["x11grab", "pipewire"]), true),
+            detect_backend(Session::Wayland, true, &inputs(&[]), true),
+            Some(ScreenBackend::KwinScreenshot)
+        );
+        // (b) Wayland without KWin -> pipewire when the demuxer exists
+        assert_eq!(
+            detect_backend(
+                Session::Wayland,
+                false,
+                &inputs(&["pipewire", "x11grab"]),
+                true
+            ),
             Some(ScreenBackend::Pipewire)
         );
-        // no pipewire demuxer -> x11grab when DISPLAY is set
+        // Wayland without KWin/pipewire: x11grab only with a real DISPLAY
+        // (no "assume XWayland :0" hack — the XWayland root is black on KDE)
         assert_eq!(
-            detect_backend(false, true, &inputs(&["x11grab"]), true),
+            detect_backend(Session::Wayland, false, &inputs(&["x11grab"]), true),
             Some(ScreenBackend::X11Grab)
         );
-        // x11grab without DISPLAY: nothing
         assert_eq!(
-            detect_backend(false, false, &inputs(&["x11grab"]), false),
+            detect_backend(Session::Wayland, false, &inputs(&["x11grab"]), false),
             None
         );
-        // Wayland session but no capture demuxer and no DISPLAY: nothing
-        assert_eq!(detect_backend(false, true, &inputs(&["v4l2"]), false), None);
-        // X11 session (no wayland): straight to x11grab
         assert_eq!(
-            detect_backend(false, false, &inputs(&["x11grab"]), true),
+            detect_backend(Session::Wayland, false, &inputs(&["v4l2"]), false),
+            None
+        );
+        // (c) X11 session -> x11grab
+        assert_eq!(
+            detect_backend(Session::X11, false, &inputs(&["x11grab"]), true),
             Some(ScreenBackend::X11Grab)
         );
+        // kmsgrab is NEVER auto-detected, even on X11 with the demuxer present
+        assert_eq!(
+            detect_backend(Session::X11, false, &inputs(&["kmsgrab"]), true),
+            None
+        );
+        assert_eq!(
+            detect_backend(Session::Other, true, &inputs(&["x11grab"]), true),
+            None
+        );
+    }
+
+    #[test]
+    fn ds188_backend_config_names() {
+        assert_eq!(
+            ScreenBackend::from_config("kwin-screenshot"),
+            Some(ScreenBackend::KwinScreenshot)
+        );
+        assert_eq!(
+            ScreenBackend::from_config("kmsgrab"),
+            Some(ScreenBackend::Kmsgrab)
+        );
+        assert_eq!(ScreenBackend::from_config("bogus"), None);
+        assert_eq!(ScreenBackend::KwinScreenshot.name(), "kwin-screenshot");
+    }
+
+    #[test]
+    fn ds188_parse_screenshot2_owner() {
+        // busctl --user list: well-known name line carries the unique name first
+        let text = ":1.74  4408  kwin_wayland_wr  catwars  :1.74  user@1000.service  -  -\n\
+                    org.kde.KWin  4408  kwin_wayland_wr  catwars  :1.74  user@1000.service  -  -\n\
+                    :1.93  4454  kwin_wayland  catwars  :1.93  user@1000.service  -  -\n\
+                    org.kde.KWin.ScreenShot2  4454  kwin_wayland  catwars  :1.93  user@1000.service  -  -\n";
+        assert_eq!(parse_screenshot2_owner(text), Some(":1.93".to_string()));
+        assert!(parse_bus_has_kwin(text));
+        assert_eq!(parse_screenshot2_owner("nothing here"), None);
+    }
+
+    #[test]
+    fn ds188_parse_shot_reply() {
+        let line = "a{sv} 6 \"format\" u 16 \"height\" u 1440 \"scale\" d 1 \"stride\" u 13760 \"type\" s \"raw\" \"width\" u 3440";
+        let info = parse_shot_reply(line).unwrap();
+        assert_eq!((info.w, info.h, info.stride), (3440, 1440, 13760));
+        assert!(info.raw);
+        let png = "a{sv} 3 \"height\" u 1440 \"type\" s \"png\" \"width\" u 3440 \"stride\" u 0";
+        let info = parse_shot_reply(png).unwrap();
+        assert!(!info.raw);
+        assert_eq!((info.w, info.h), (3440, 1440));
+        assert!(parse_shot_reply("garbage").is_none());
+    }
+
+    #[test]
+    fn ds188_kwin_stripe_frame_bgra() {
+        // 4x2 BGRA buffer: top row red, bottom row blue
+        let mut buf = Vec::new();
+        for _ in 0..4 {
+            buf.extend_from_slice(&[0x00, 0x00, 0xFF, 0xFF]); // BGRA red
+        }
+        for _ in 0..4 {
+            buf.extend_from_slice(&[0xFF, 0x00, 0x00, 0xFF]); // BGRA blue
+        }
+        let f = kwin_stripe_frame(&buf, 4, 2, 16, 0.5).unwrap();
+        assert_eq!((f.w, f.h), (4, 1), "bottom half only");
+        assert_eq!(&f.rgb[0..3], &[0, 0, 255], "BGRA -> RGB swizzle");
+        // truncated buffer rejected
+        assert!(kwin_stripe_frame(&buf[..10], 4, 2, 16, 0.5).is_none());
+    }
+
+    #[test]
+    fn ds188_frame_bottom_stripe_png_path() {
+        // synthetic 8x4 rgb frame, bottom half green
+        let mut rgb = Vec::new();
+        for y in 0..4u32 {
+            for _ in 0..8u32 {
+                if y >= 2 {
+                    rgb.extend_from_slice(&[0, 200, 0]);
+                } else {
+                    rgb.extend_from_slice(&[200, 0, 0]);
+                }
+            }
+        }
+        let full = Frame { w: 8, h: 4, rgb };
+        let st = frame_bottom_stripe(&full, 0.5);
+        assert_eq!((st.w, st.h), (8, 2));
+        assert_eq!(&st.rgb[0..3], &[0, 200, 0]);
     }
 
     #[test]

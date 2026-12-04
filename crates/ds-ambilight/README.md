@@ -75,7 +75,8 @@ the file is absent). `--once` runs a single sample tick + drain (used by tests);
     "enabled": true, "poll_ms": 250, "min_interval_ms": 500
   },
   "camera": { "device": "/dev/video0", "width": 640, "height": 480, "fps": 10 },
-  "screen": { "stripe": 0.08, "fps": 10, "width_bands": 0 }   // DS-184, source "screen"
+  "screen": { "stripe": 0.08, "fps": 5, "width_bands": 0,   // DS-184/DS-188, source "screen"
+              "backend": null }   // optional explicit: kwin-screenshot|wf-recorder|pipewire|x11grab|kmsgrab
 }
 ```
 
@@ -176,12 +177,20 @@ placement (handy to debug a seating).
   + base64, same style as the daemon's server side in `preview.rs`).
 - `src/source.rs` — `ScreenFrames` (polls the `frame` op per target, decodes the
   base64 JPEG/PNG with the `image` crate), `Camera` (ffmpeg rawvideo pipe,
-  `kill_on_drop`, respawn backoff), and `ScreenSource` (DS-184: captures the bottom
-  stripe of the primary monitor. Backend detection runs at startup in this order:
-  wf-recorder on Wayland KDE, then `ffmpeg -f pipewire`, then `ffmpeg -f x11grab`
-  with DISPLAY. Geometry comes from `wlr-randr`/`xrandr`, cropped with
-  `crop=iw:ih*stripe:0:ih*(1-stripe)`; if no backend works it warns once and falls
-  back to the keys panel frames).
+  `kill_on_drop`, respawn backoff), and `ScreenSource` (DS-184/DS-188: captures the
+  bottom stripe of the screen/workspace). Backend detection runs at startup in
+  this order: (a) Wayland + KWin -> `kwin-screenshot`: one
+  `org.kde.KWin.ScreenShot2.CaptureWorkspace` D-Bus call per sample on the unique
+  bus name owning that well-known name (the well-known `org.kde.KWin` belongs to
+  kwin_wayland_wrapper and does not export it), passing a pipe write-end as the
+  `h` argument; the image (raw BGRA or PNG, per the reply) is cropped to the
+  bottom stripe in Rust. (b) other Wayland -> `ffmpeg -f pipewire` when the
+  demuxer exists. (c) X11 session -> `ffmpeg -f x11grab`. kmsgrab is only
+  selectable via `screen.backend` (explicit last resort). The XWayland root on
+  KDE Wayland is black, so x11grab is never assumed on Wayland. ffmpeg pipe
+  backends crop with `crop=iw:ih*stripe:0:ih*(1-stripe)`; geometry from
+  `wlr-randr`/`xrandr`. If no backend works it warns once and falls back to the
+  keys panel frames).
 - `src/writer.rs` — latest-wins offer slot drained at `writer_hz` as ONE `set`
   transaction per frame (port of salon-deck's `ColourWriter`: unchanged values
   skipped, ≤ `max_sets_per_frame` per drain, remainder stays pending). DS-187:

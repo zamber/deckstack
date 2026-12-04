@@ -1248,8 +1248,9 @@ fn ds184_screen_config(port: u16) -> Config {
         source: SourceKind::Screen,
         screen: ScreenCfg {
             stripe: 0.08,
-            fps: 10,
+            fps: 5,
             width_bands: 0,
+            backend: None,
         },
         preview_port: Some(port),
         poll_hz: 10.0,
