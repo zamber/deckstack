@@ -332,6 +332,8 @@ fn test_config(port: u16) -> Config {
         max_sets_per_frame: 24,
         max_writes_per_sec: 10,
         watch: Default::default(),
+        brightness_step: 5,
+        brightness_min_delta: 2,
         camera: Default::default(),
     };
     cfg.validate().unwrap();
@@ -1051,6 +1053,8 @@ fn ds181_config(port: u16) -> Config {
         max_sets_per_frame: 24,
         max_writes_per_sec: 30, // above the 19-op plan so the invalidate assertion sees all re-writes
         watch: Default::default(),
+        brightness_step: 5,
+        brightness_min_delta: 2,
         camera: Default::default(),
     };
     cfg.validate().unwrap();
@@ -1281,6 +1285,8 @@ fn ds184_screen_config(port: u16) -> Config {
         max_sets_per_frame: 24,
         max_writes_per_sec: 30,
         watch: Default::default(),
+        brightness_step: 5,
+        brightness_min_delta: 2,
         camera: Default::default(),
     };
     cfg.validate().unwrap();
@@ -1454,6 +1460,157 @@ async fn ds184_screen_stripe_drives_base_knob_bands_dial_keys() {
     assert!(
         close(knobs.unwrap()[0], (30, 200, 30), 45),
         "knob0 follows the recoloured stripe, got {knobs:?}"
+    );
+
+    std::env::remove_var("DS_AMBILIGHT_SCREEN_CMD");
+    std::env::remove_var("DS_AMBILIGHT_SCREEN_GEOM");
+}
+
+/// DS-187: `n_frames` solid-gray 60x6 rgb24 frames with a per-frame global shift
+/// cycling base-1, base, base+1 (capture noise on a static screen).
+fn noisy_raw(w: u32, h: u32, base: u8, n_frames: usize) -> Vec<u8> {
+    let mut v = Vec::new();
+    for i in 0..n_frames {
+        let g = base as i16 + ((i % 3) as i16 - 1);
+        let g = g.clamp(0, 255) as u8;
+        for _ in 0..(w * h) {
+            v.extend_from_slice(&[g, g, g]);
+        }
+    }
+    v
+}
+
+/// DS-187 integration: a static screen with ±1 per-frame capture noise must NOT
+/// flicker the backlight. 50 noisy ticks produce zero writes after the first;
+/// a real content change produces exactly the one quantized write and then
+/// silence again.
+#[tokio::test(flavor = "multi_thread")]
+async fn ds187_noisy_static_screen_does_not_flicker_backlight() {
+    let _serial = SERIAL.lock().await;
+    let Some(_bin) = daemon_bin() else {
+        eprintln!("skip: target/debug/ds-daemon not built");
+        return;
+    };
+    let stack = Stack::start();
+    let dir = stack.dir();
+    let port = stack.port();
+    let mut c = connect_client(&dir);
+
+    ds_vdev::ctl::request(&stack.vdev_sock, "move keys 1-3-1").unwrap();
+    let all_placed = |d: &Value| {
+        let o = d.as_object().unwrap();
+        let placed = |k: &str| {
+            o.values()
+                .any(|x| x["kind"] == json!(k) && x["placement"].is_object())
+        };
+        placed("knobs") && placed("dial") && placed("keys")
+    };
+    let mut seated = false;
+    for slot in ["4-2", "4-4", "3-1", "2-4", "4-1", "1-4", "2-1"] {
+        ds_vdev::ctl::request(&stack.vdev_sock, &format!("move dial {slot}")).unwrap();
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(3) {
+            if all_placed(&get_devices(&mut c)) {
+                seated = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if seated {
+            break;
+        }
+    }
+    assert!(seated, "no dial connector seats keys+knobs+dial together");
+    wait_devices(&mut c, Duration::from_secs(8), all_placed);
+
+    // fake screen source: loop a raw file of noisy static frames (gray 100 +-1)
+    let tmp = tempfile::tempdir().unwrap();
+    let raw = tmp.path().join("stripe.raw");
+    std::fs::write(&raw, noisy_raw(60, 6, 100, 12)).unwrap();
+    std::env::set_var(
+        "DS_AMBILIGHT_SCREEN_CMD",
+        format!("while true; do cat {}; sleep 0.02; done", raw.display()),
+    );
+    std::env::set_var("DS_AMBILIGHT_SCREEN_GEOM", "60x6");
+
+    let mut pipeline = Pipeline::new(
+        ds184_screen_config(port),
+        &dir.join("daemon.sock"),
+        &dir.join("token"),
+    )
+    .unwrap();
+    wait_map(&pipeline, Duration::from_secs(8), |m| {
+        let placed = |k: &str| {
+            m.devices
+                .values()
+                .any(|d| d.kind == k && d.placement.is_some())
+        };
+        placed("knobs") && placed("dial") && placed("keys")
+    });
+
+    // warm-up: tick until the dial brightness is written once
+    let mut v0 = None;
+    for _ in 0..15 {
+        tick_and_drain(&mut pipeline).await;
+        if let Some(v) = get_value(&mut c, "/controls/dial/brightness").and_then(|v| v.as_u64()) {
+            v0 = Some(v);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let v0 = v0.expect("dial brightness written");
+    // gray 100 +-1 -> raw brightness 55..57 -> quantized (step 5) to 55
+    assert_eq!(v0, 55, "quantized first write, got {v0}");
+
+    // 50 noisy ticks: zero further writes (writer counters: sets unchanged)
+    let w = pipeline.writer();
+    let sets0 = w.counters().1;
+    for _ in 0..50 {
+        tick_and_drain(&mut pipeline).await;
+    }
+    let sets1 = w.counters().1;
+    assert_eq!(
+        sets1, sets0,
+        "50 noisy ticks must produce zero writes (sets {sets0} -> {sets1})"
+    );
+    let v1 = get_value(&mut c, "/controls/dial/brightness")
+        .and_then(|v| v.as_u64())
+        .unwrap();
+    assert_eq!(v1, v0, "backlight must not flicker on static noise");
+    let k0 = knob_color(&mut c, 0);
+    assert!(k0.is_some(), "knob leds written");
+
+    // a real content change: rewrite the stripe to solid gray 170
+    std::fs::write(&raw, noisy_raw(60, 6, 170, 12)).unwrap();
+    let mut v2 = None;
+    for _ in 0..40 {
+        tick_and_drain(&mut pipeline).await;
+        if let Some(v) = get_value(&mut c, "/controls/dial/brightness").and_then(|v| v.as_u64()) {
+            if v != v0 {
+                v2 = Some(v);
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+    let v2 = v2.expect("real change must be written");
+    // gray 170 -> lum ~0.667 -> bri ~85 -> quantized 85
+    assert_eq!(v2, 85, "real change lands quantized, got {v2} (was {v0})");
+    let sets2 = w.counters().1;
+    assert!(sets2 > sets1, "the real change wrote ({sets1} -> {sets2})");
+    // and silence again after it
+    for _ in 0..20 {
+        tick_and_drain(&mut pipeline).await;
+    }
+    assert_eq!(
+        w.counters().1,
+        sets2,
+        "no writes after the real change settled (sets {sets2} -> {})",
+        w.counters().1
+    );
+    assert_eq!(
+        get_value(&mut c, "/controls/dial/brightness").and_then(|v| v.as_u64()),
+        Some(85)
     );
 
     std::env::remove_var("DS_AMBILIGHT_SCREEN_CMD");

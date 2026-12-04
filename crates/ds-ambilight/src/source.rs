@@ -257,31 +257,41 @@ fn wayland_session() -> bool {
             .unwrap_or(false)
 }
 
+/// Parse `ffmpeg -demuxers` output into the demuxer names. The flags field is a
+/// fixed 3-column prefix (`" D "`, `" D d"` for device demuxers), so the name
+/// starts at column 4 — whitespace splitting alone reads `d` as the name of
+/// device demuxers like x11grab/pipewire/v4l2.
+pub fn parse_demuxer_names(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|line| {
+            line.get(4..)
+                .and_then(|rest| rest.split_whitespace().next())
+                .map(|n| n.to_string())
+        })
+        .collect()
+}
+
 /// Demuxer names this ffmpeg build advertises (one `ffmpeg -demuxers` run).
 fn ffmpeg_demuxers() -> Vec<String> {
     let out = std::process::Command::new("ffmpeg")
         .args(["-hide_banner", "-demuxers"])
         .output();
-    let mut v = Vec::new();
-    if let Ok(o) = out {
-        for line in String::from_utf8_lossy(&o.stdout).lines() {
-            // " D  pipewire        PipeWire capture"
-            let mut it = line.split_whitespace();
-            let _flags = it.next();
-            if let Some(name) = it.next() {
-                v.push(name.to_string());
-            }
-        }
+    match out {
+        Ok(o) => parse_demuxer_names(&String::from_utf8_lossy(&o.stdout)),
+        Err(_) => Vec::new(),
     }
-    v
 }
 
 fn probe_backend() -> Option<ScreenBackend> {
+    let wayland = wayland_session();
+    // KDE/Wayland sessions always run XWayland, so when DISPLAY is unset (e.g. a
+    // systemd user unit) assume the default :0 — backend_command does the same.
+    let has_display = std::env::var_os("DISPLAY").is_some() || wayland;
     detect_backend(
         on_path("wf-recorder"),
-        wayland_session(),
+        wayland,
         &ffmpeg_demuxers(),
-        std::env::var_os("DISPLAY").is_some(),
+        has_display,
     )
 }
 
@@ -679,6 +689,17 @@ mod tests {
             parse_pw_dump(r#"[{"id":41,"info":{"media.class":"Stream/Output/Audio"}}]"#),
             None
         );
+    }
+
+    #[test]
+    fn ds187_parse_demuxer_names_fixed_width_flags() {
+        // device demuxers carry a two-char flags field: " D d x11grab"
+        let text = "Formats:\n D.. = Demuxing supported\n ---\n D   3dostr          3DO STR\n D d video4linux2,v4l2 Video4Linux2 device grab\n D d x11grab         X11 screen capture, using XCB\n";
+        let names = parse_demuxer_names(text);
+        assert!(names.iter().any(|n| n == "x11grab"), "{names:?}");
+        assert!(names.iter().any(|n| n == "video4linux2,v4l2"), "{names:?}");
+        assert!(names.iter().any(|n| n == "3dostr"), "{names:?}");
+        assert!(!names.iter().any(|n| n == "d"), "{names:?}");
     }
 
     #[test]

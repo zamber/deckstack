@@ -52,6 +52,15 @@ pub fn screen_brightness(lum: f64) -> u8 {
         .clamp(15.0, 100.0) as u8
 }
 
+/// DS-187: quantize a backlight brightness onto a step grid (round to the
+/// NEAREST step multiple), so capture noise of ±1-2 inside a step band cannot
+/// flicker the deck lights. `step` is clamped to >= 1 (step 1 = no quantization).
+pub fn quantize_brightness(v: u8, step: u8) -> u8 {
+    let s = u16::from(step.max(1));
+    let q = (u16::from(v) + s / 2) / s * s;
+    q.min(100) as u8
+}
+
 /// Mean relative luminance of a pixel set (0..1).
 pub fn mean_luminance(px: &[Rgb]) -> f64 {
     if px.is_empty() {
@@ -453,6 +462,21 @@ mod tests {
             dom2.0.abs_diff(dom2.1) <= 40 && dom2.1.abs_diff(dom2.2) <= 40,
             "{dom2:?}"
         );
+    }
+
+    #[test]
+    fn ds187_quantize_brightness_rounds_to_step() {
+        // round to nearest multiple of 5: 55..57 -> 55, 58..62 -> 60
+        assert_eq!(quantize_brightness(57, 5), 55);
+        assert_eq!(quantize_brightness(55, 5), 55);
+        assert_eq!(quantize_brightness(58, 5), 60);
+        assert_eq!(quantize_brightness(59, 5), 60);
+        assert_eq!(quantize_brightness(60, 5), 60);
+        assert_eq!(quantize_brightness(18, 5), 20);
+        assert_eq!(quantize_brightness(100, 5), 100);
+        assert_eq!(quantize_brightness(99, 5), 100, "rounds up, clamped to 100");
+        assert_eq!(quantize_brightness(57, 1), 57, "step 1 = no quantization");
+        assert_eq!(quantize_brightness(57, 0), 57, "step clamped to >= 1");
     }
 
     #[test]

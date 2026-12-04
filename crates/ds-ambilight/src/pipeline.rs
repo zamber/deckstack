@@ -178,6 +178,8 @@ impl Pipeline {
             cfg.screen_backlight_paths.clone(),
             cfg.max_sets_per_frame,
             cfg.max_writes_per_sec,
+            cfg.brightness_step,
+            cfg.brightness_min_delta,
         );
         let source = match cfg.source {
             SourceKind::ScreenFrames => frames_source(&cfg, socket, token_file)?,
@@ -237,6 +239,8 @@ impl Pipeline {
             cfg.screen_backlight_paths.clone(),
             cfg.max_sets_per_frame,
             cfg.max_writes_per_sec,
+            cfg.brightness_step,
+            cfg.brightness_min_delta,
         );
         self.cfg = cfg;
         let (_, map) = self.placement.current();

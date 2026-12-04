@@ -69,6 +69,8 @@ the file is absent). `--once` runs a single sample tick + drain (used by tests);
   "writer_hz": 20,
   "max_sets_per_frame": 3,
   "max_writes_per_sec": 10,              // DS-165 hard cap: set ops per rolling second
+  "brightness_step": 5,                  // DS-187: quantize backlight brightness to steps of 5
+  "brightness_min_delta": 2,             // DS-187: write only on a >= 2 point quantized jump
   "watch": {                             // DS-165 live config reload
     "enabled": true, "poll_ms": 250, "min_interval_ms": 500
   },
@@ -182,7 +184,13 @@ placement (handy to debug a seating).
   back to the keys panel frames).
 - `src/writer.rs` — latest-wins offer slot drained at `writer_hz` as ONE `set`
   transaction per frame (port of salon-deck's `ColourWriter`: unchanged values
-  skipped, ≤ `max_sets_per_frame` per drain, remainder stays pending).
+  skipped, ≤ `max_sets_per_frame` per drain, remainder stays pending). DS-187:
+  numeric backlight paths (`/controls/keys/<n>/brightness`, `/controls/dial/brightness`)
+  are quantized to `brightness_step` (rounded to nearest; the min-screen floor is quantized too)
+  and written only when the quantized value moved at least `brightness_min_delta`
+  from the last written value, so ±1-2 capture noise in the source frames cannot
+  flicker the deck backlight in a loop. LED colour values keep the
+  `change_threshold` compare.
 - `src/placement.rs` — DS-159 placement client: subscribes `/devices` +
   `/deck/device/*` on the control socket, pools events 75 ms per burst, does ONE
   `get /devices` resync per burst (after a subscribe handshake so nothing is missed),
@@ -255,7 +263,11 @@ logging + watcher re-fires), the helper is storm-proof by construction:
 - **Writer**: unchanged values are still skipped, and a hard cap of
   `max_writes_per_sec` (default **10**) set-ops per rolling second drops (and counts in
   `dropped`, retried later) anything beyond — a flapping placement cannot turn into a
-  write storm.
+  write storm. DS-187: numeric backlight paths are additionally quantized to
+  `brightness_step` (default **5**) and only written on a `brightness_min_delta`
+  (default **2**) quantized jump, so capture noise on a static screen produces zero
+  writes after the first (measured: 50 noisy ticks, 0 writes; before, every ±1-2
+  jitter wrote).
 - **Placement pool**: device events are pooled 75 ms of quiet per burst → one
   `/devices` resync per burst, one re-resolve per pool window (tested with 50/100-event
   bursts).

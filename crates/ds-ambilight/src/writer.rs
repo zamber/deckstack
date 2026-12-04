@@ -78,6 +78,12 @@ struct WriterInner {
     max_sets_per_frame: usize,
     /// DS-165 hard cap: at most `max_writes_per_sec` state writes per rolling second.
     max_writes_per_sec: usize,
+    /// DS-187: quantize backlight brightness to steps of this before writing.
+    brightness_step: u8,
+    /// DS-187: write a quantized backlight value only when it moved at least this
+    /// far from the last written value (numeric paths used to compare exactly, so
+    /// ±1 capture noise flickered the deck backlight in a loop).
+    brightness_min_delta: u8,
     /// Timestamps of writes in the current rolling 1 s window.
     write_times: VecDeque<Instant>,
     /// Counters for logs/tests.
@@ -289,6 +295,8 @@ impl LedWriter {
         backlight_paths: Vec<String>,
         max_sets_per_frame: usize,
         max_writes_per_sec: u32,
+        brightness_step: u8,
+        brightness_min_delta: u8,
     ) -> Self {
         Self {
             inner: Arc::new(Mutex::new(WriterInner {
@@ -302,6 +310,8 @@ impl LedWriter {
                 backlight_paths,
                 max_sets_per_frame,
                 max_writes_per_sec: max_writes_per_sec.max(1) as usize,
+                brightness_step: brightness_step.max(1),
+                brightness_min_delta: brightness_min_delta.max(1),
                 write_times: VecDeque::new(),
                 frames: 0,
                 sets: 0,
@@ -338,6 +348,7 @@ impl LedWriter {
     }
 
     /// Update tunables after a config reload (DS-165).
+    #[allow(clippy::too_many_arguments)]
     pub fn update_params(
         &self,
         change_threshold: u8,
@@ -346,6 +357,8 @@ impl LedWriter {
         backlight_paths: Vec<String>,
         max_sets_per_frame: usize,
         max_writes_per_sec: u32,
+        brightness_step: u8,
+        brightness_min_delta: u8,
     ) {
         let mut i = self.inner.lock().unwrap();
         i.change_threshold = change_threshold;
@@ -354,6 +367,8 @@ impl LedWriter {
         i.backlight_paths = backlight_paths;
         i.max_sets_per_frame = max_sets_per_frame.max(1);
         i.max_writes_per_sec = max_writes_per_sec.max(1) as usize;
+        i.brightness_step = brightness_step.max(1);
+        i.brightness_min_delta = brightness_min_delta.max(1);
     }
 
     /// Store the newest plan, replacing any undrained one (latest-wins).
@@ -406,10 +421,35 @@ impl LedWriter {
         {
             inner.write_times.pop_front();
         }
-        for (path, value) in todo {
+        for (path, mut value) in todo {
+            // DS-187: numeric backlight paths (keys/dial brightness) are quantized
+            // onto the brightness_step grid (rounded to nearest; the min-screen
+            // floor is quantized too so the clamp cannot land off-grid) and only
+            // written when the quantized value moved at least brightness_min_delta
+            // from the last written value — capture noise of ±1-2 in the source
+            // frames must not flicker the deck
+            if is_backlight_path(&path) {
+                if let Some(v) = value.as_u64() {
+                    let qmin = crate::color::quantize_brightness(
+                        inner.min_screen_brightness,
+                        inner.brightness_step,
+                    )
+                    .max(inner.min_screen_brightness);
+                    let q = crate::color::quantize_brightness(
+                        (v as u8).max(inner.min_screen_brightness),
+                        inner.brightness_step,
+                    )
+                    .max(qmin);
+                    value = json!(q);
+                }
+            }
             // deck_backlight.changed: skip when every channel moved less than the
-            // threshold (exact compare for the numeric backlight paths)
+            // threshold; numeric backlight paths use the DS-187 min-delta compare
             let changed = match inner.last.get(&path) {
+                Some(prev) if value.is_u64() && prev.is_u64() => {
+                    prev.as_u64().unwrap().abs_diff(value.as_u64().unwrap())
+                        >= u64::from(inner.brightness_min_delta)
+                }
                 Some(prev) => value_changed(prev, &value, inner.change_threshold),
                 None => true,
             };
@@ -706,7 +746,7 @@ mod tests {
     }
 
     fn test_writer(client: ds_client::Client, sock: &std::path::Path) -> LedWriter {
-        let w = LedWriter::new(client, 0, 4, 15, vec![], 8, 100);
+        let w = LedWriter::new(client, 0, 4, 15, vec![], 8, 100, 5, 2);
         w.set_reconnect_ctx(sock.to_path_buf(), sock.parent().unwrap().join("token"));
         w.resubscribe(&["/devices".to_string(), "/deck/device/*".to_string()]);
         w
@@ -888,7 +928,7 @@ mod tests {
             c.authenticate_token_file(Some(&token)).unwrap();
             c
         };
-        let w = LedWriter::new(client, 0, 4, 15, vec![], 8, 100);
+        let w = LedWriter::new(client, 0, 4, 15, vec![], 8, 100, 5, 2);
         w.set_reconnect_ctx(sock.clone(), token.clone());
 
         // 1) healthy write lands
@@ -936,5 +976,44 @@ mod tests {
 
         let _ = daemon2.kill();
         let _ = daemon2.wait();
+    }
+    #[test]
+    fn ds187_brightness_noise_writes_nothing_after_the_first() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = FakeDaemon::start(tmp.path(), false);
+        let w = test_writer(fake.client(), &fake.sock);
+        let bri_plan = |b: u8| FramePlan {
+            leds: vec![],
+            backlights: vec![("/controls/dial/brightness".to_string(), b)],
+            screen_brightness: 50,
+        };
+        // first write lands (56 quantizes to 55 with the default step 5)
+        w.offer(bri_plan(56));
+        assert_eq!(w.drain_once().unwrap(), 1);
+        assert_eq!(fake.stats.sets_ok.load(AOrd::Relaxed), 1);
+        // 50 noisy ticks: 55..57 all quantize to 55, delta 0 < min_delta 2 -> no writes
+        for i in 0..50u8 {
+            w.offer(bri_plan(55 + i % 3));
+            assert_eq!(
+                w.drain_once().unwrap(),
+                0,
+                "tick {i}: jitter must not write"
+            );
+        }
+        assert_eq!(
+            fake.stats.sets_ok.load(AOrd::Relaxed),
+            1,
+            "no jitter writes after the first"
+        );
+        // a real change (82 -> quantized 80, delta 25 >= 2) writes exactly once
+        w.offer(bri_plan(82));
+        assert_eq!(w.drain_once().unwrap(), 1);
+        assert_eq!(fake.stats.sets_ok.load(AOrd::Relaxed), 2);
+        // and stays quiet afterwards (81 -> 80 == last)
+        for _ in 0..10 {
+            w.offer(bri_plan(81));
+            assert_eq!(w.drain_once().unwrap(), 0);
+        }
+        assert_eq!(fake.stats.sets_ok.load(AOrd::Relaxed), 2);
     }
 }

@@ -210,6 +210,14 @@ pub struct Config {
     /// beyond the cap writes are dropped (counted) and retried on later drains.
     #[serde(default = "default_max_writes_per_sec")]
     pub max_writes_per_sec: u32,
+    /// DS-187: backlight brightness (keys/dial) is quantized to steps of this
+    /// many points before writing, default 5.
+    #[serde(default = "default_brightness_step")]
+    pub brightness_step: u8,
+    /// DS-187: a quantized backlight value is only written when it moved at least
+    /// this many points from the last written value, default 2.
+    #[serde(default = "default_brightness_min_delta")]
+    pub brightness_min_delta: u8,
     /// DS-165 config watch: reload ambilight.json only on real content change,
     /// at most once per min_interval_ms.
     #[serde(default)]
@@ -223,6 +231,13 @@ pub struct Config {
 
 fn default_max_writes_per_sec() -> u32 {
     10
+}
+
+fn default_brightness_step() -> u8 {
+    5
+}
+fn default_brightness_min_delta() -> u8 {
+    2
 }
 
 fn default_poll_hz() -> f64 {
@@ -315,6 +330,8 @@ impl Default for Config {
             max_sets_per_frame: default_max_sets(),
             max_writes_per_sec: default_max_writes_per_sec(),
             watch: WatchCfg::default(),
+            brightness_step: default_brightness_step(),
+            brightness_min_delta: default_brightness_min_delta(),
             camera: CameraCfg::default(),
             screen: ScreenCfg::default(),
         }
@@ -383,6 +400,18 @@ impl Config {
         }
         if self.watch.enabled && self.watch.poll_ms < 20 {
             return Err("watch.poll_ms must be >= 20".into());
+        }
+        if !(1..=20).contains(&self.brightness_step) {
+            return Err(format!(
+                "brightness_step {} out of range 1..=20",
+                self.brightness_step
+            ));
+        }
+        if !(1..=20).contains(&self.brightness_min_delta) {
+            return Err(format!(
+                "brightness_min_delta {} out of range 1..=20",
+                self.brightness_min_delta
+            ));
         }
         if self.source == SourceKind::Screen {
             if !(0.01..=0.5).contains(&self.screen.stripe) {
@@ -511,6 +540,33 @@ pub fn valid_frame_target(t: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ds187_brightness_quantization_defaults_validate_and_serialize() {
+        let cfg = Config::default();
+        assert_eq!(cfg.brightness_step, 5);
+        assert_eq!(cfg.brightness_min_delta, 2);
+        let v = serde_json::to_value(&cfg).unwrap();
+        assert_eq!(v["brightness_step"], 5, "--dump-config shows it");
+        assert_eq!(v["brightness_min_delta"], 2);
+        let bad = Config {
+            brightness_step: 0,
+            ..Config::default()
+        };
+        assert!(bad.validate().is_err());
+        let bad = Config {
+            brightness_min_delta: 99,
+            ..Config::default()
+        };
+        assert!(bad.validate().is_err());
+        let c: Config = serde_json::from_str(
+            r#"{"assignments":[{"frame":"keys","rect":[0,0,1,1],"mode":"average","controls":["/controls/base/led"]}],"brightness_step":10,"brightness_min_delta":3}"#,
+        )
+        .unwrap();
+        assert_eq!(c.brightness_step, 10);
+        assert_eq!(c.brightness_min_delta, 3);
+        c.validate().unwrap();
+    }
 
     #[test]
     fn led_and_backlight_path_allowlist() {
