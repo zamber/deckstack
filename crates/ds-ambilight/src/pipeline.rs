@@ -24,7 +24,7 @@ enum Source {
     Frames(ScreenFrames),
     Camera(Camera),
     /// DS-184: the monitor's bottom stripe (screen capture subprocess).
-    Screen(ScreenSource),
+    Screen(Box<ScreenSource>),
 }
 
 /// The running ambilight pipeline.
@@ -187,7 +187,7 @@ impl Pipeline {
             // DS-184: monitor bottom stripe; if no capture backend/geometry is
             // available, warn once and fall back to the keys panel frames
             SourceKind::Screen => match ScreenSource::start(&cfg.screen) {
-                Ok(s) => Source::Screen(s),
+                Ok(s) => Source::Screen(Box::new(s)),
                 Err(e) => {
                     log_warn!(
                         "ds-antilight: screen source unavailable ({e}); falling back to keys panel frames"

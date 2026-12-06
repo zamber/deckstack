@@ -158,6 +158,17 @@ pub struct ScreenCfg {
     /// stripe frames (backend started too early / wrong backend), default 5.
     #[serde(default = "default_black_ticks")]
     pub black_ticks: u32,
+    /// DS-191: which `org.kde.KWin.ScreenShot2` method the KWin backend calls:
+    /// `"active-screen"` (default — `CaptureActiveScreen`; `CaptureWorkspace`
+    /// returns an all-zero buffer on some KWin builds) | `"workspace"` |
+    /// `"screen:<output-name>"` (e.g. `"screen:DP-1"` → `CaptureScreen`).
+    /// Unknown values are rejected at load (serde) and in `validate`.
+    #[serde(default)]
+    pub kwin_method: crate::source::KwinMethod,
+    /// DS-191: how long a backend that fired the black-streak is blacklisted
+    /// before it becomes eligible again, default 300 s.
+    #[serde(default = "default_blacklist_secs")]
+    pub blacklist_secs: u64,
 }
 
 fn default_reprobe_secs() -> u64 {
@@ -165,6 +176,9 @@ fn default_reprobe_secs() -> u64 {
 }
 fn default_black_ticks() -> u32 {
     5
+}
+fn default_blacklist_secs() -> u64 {
+    300
 }
 
 fn default_stripe() -> f64 {
@@ -183,6 +197,8 @@ impl Default for ScreenCfg {
             backend: None,
             reprobe_secs: default_reprobe_secs(),
             black_ticks: default_black_ticks(),
+            kwin_method: crate::source::KwinMethod::default(),
+            blacklist_secs: default_blacklist_secs(),
         }
     }
 }
@@ -480,6 +496,20 @@ impl Config {
                     self.screen.black_ticks
                 ));
             }
+            // DS-191: reject unknown kwin_method values (also rejected by serde at
+            // parse; this guards programmatic construction)
+            if crate::source::KwinMethod::parse(&self.screen.kwin_method.as_str()).is_none() {
+                return Err(format!(
+                    "screen.kwin_method {:?} unknown (\"active-screen\" | \"workspace\" | \"screen:<output-name>\")",
+                    self.screen.kwin_method.as_str()
+                ));
+            }
+            if !(1..=86400).contains(&self.screen.blacklist_secs) {
+                return Err(format!(
+                    "screen.blacklist_secs {} out of range 1..=86400",
+                    self.screen.blacklist_secs
+                ));
+            }
             if let Some(b) = &self.screen.backend {
                 if crate::source::ScreenBackend::from_config(b).is_none() {
                     return Err(format!(
@@ -659,6 +689,62 @@ mod tests {
     #[test]
     fn default_config_is_valid() {
         Config::default().validate().unwrap();
+    }
+
+    #[test]
+    fn ds191_kwin_method_and_blacklist_secs_validate_and_dump() {
+        use crate::source::KwinMethod;
+        let cfg = Config::default();
+        assert_eq!(cfg.screen.kwin_method, KwinMethod::ActiveScreen);
+        assert_eq!(cfg.screen.blacklist_secs, 300);
+        cfg.validate().unwrap();
+        // --dump-config shows the defaults
+        let v = serde_json::to_value(&cfg).unwrap();
+        assert_eq!(v["screen"]["kwin_method"], "active-screen");
+        assert_eq!(v["screen"]["blacklist_secs"], 300);
+        // all three forms load
+        for (s, want) in [
+            ("active-screen", KwinMethod::ActiveScreen),
+            ("workspace", KwinMethod::Workspace),
+            ("screen:DP-1", KwinMethod::Screen("DP-1".into())),
+        ] {
+            let c: Config = serde_json::from_str(&format!(
+                r#"{{"source":"screen","screen":{{"kwin_method":"{s}"}}}}"#
+            ))
+            .unwrap();
+            assert_eq!(c.screen.kwin_method, want, "{s}");
+            c.validate().unwrap();
+            // round-trips through --dump-config as the same string
+            assert_eq!(
+                serde_json::to_value(&c).unwrap()["screen"]["kwin_method"],
+                serde_json::json!(s)
+            );
+        }
+        // unknown values rejected at load
+        for bad in ["bogus", "screen:", "active_screen", "SCREEN:DP-1", ""] {
+            let r: Result<Config, _> = serde_json::from_str(&format!(
+                r#"{{"source":"screen","screen":{{"kwin_method":"{bad}"}}}}"#
+            ));
+            assert!(r.is_err(), "{bad:?} must be rejected at load");
+        }
+        // blacklist_secs validated >= 1
+        let bad = Config {
+            screen: crate::ScreenCfg {
+                blacklist_secs: 0,
+                ..Default::default()
+            },
+            ..Config::default()
+        };
+        let mut bad = bad;
+        bad.source = SourceKind::Screen;
+        assert!(bad.validate().is_err());
+        let bad: Config =
+            serde_json::from_str(r#"{"source":"screen","screen":{"blacklist_secs":0}}"#).unwrap();
+        assert!(bad.validate().is_err());
+        let ok: Config =
+            serde_json::from_str(r#"{"source":"screen","screen":{"blacklist_secs":1}}"#).unwrap();
+        assert_eq!(ok.screen.blacklist_secs, 1);
+        ok.validate().unwrap();
     }
 
     #[test]

@@ -80,7 +80,9 @@ the file is absent). `--once` runs a single sample tick + drain (used by tests);
   "camera": { "device": "/dev/video0", "width": 640, "height": 480, "fps": 10 },
   "screen": { "stripe": 0.08, "fps": 5, "width_bands": 0,   // DS-184/DS-188, source "screen"
               "backend": null,                            // optional explicit backend (kmsgrab only via this)
-              "reprobe_secs": 10, "black_ticks": 5 }       // DS-189 boot-race re-probe
+              "reprobe_secs": 10, "black_ticks": 5,       // DS-189 boot-race re-probe / black-streak
+              "kwin_method": "active-screen",             // DS-191: "active-screen" | "workspace" | "screen:DP-1"
+              "blacklist_secs": 300 }                     // DS-191: blacklist a black backend this long
 }
 ```
 
@@ -181,20 +183,31 @@ placement (handy to debug a seating).
   + base64, same style as the daemon's server side in `preview.rs`).
 - `src/source.rs` — `ScreenFrames` (polls the `frame` op per target, decodes the
   base64 JPEG/PNG with the `image` crate), `Camera` (ffmpeg rawvideo pipe,
-  `kill_on_drop`, respawn backoff), and `ScreenSource` (DS-184/DS-188: captures the
-  bottom stripe of the screen/workspace). Backend detection runs at startup in
-  this order: (a) Wayland + KWin -> `kwin-screenshot`: one
-  `org.kde.KWin.ScreenShot2.CaptureWorkspace` D-Bus call per sample on the unique
-  bus name owning that well-known name (the well-known `org.kde.KWin` belongs to
-  kwin_wayland_wrapper and does not export it), passing a pipe write-end as the
-  `h` argument; the image (raw BGRA or PNG, per the reply) is cropped to the
-  bottom stripe in Rust. (b) other Wayland -> `ffmpeg -f pipewire` when the
-  demuxer exists. (c) X11 session -> `ffmpeg -f x11grab`. kmsgrab is only
-  selectable via `screen.backend` (explicit last resort). The XWayland root on
-  KDE Wayland is black, so x11grab is never assumed on Wayland. ffmpeg pipe
-  backends crop with `crop=iw:ih*stripe:0:ih*(1-stripe)`; geometry from
-  `wlr-randr`/`xrandr`. If no backend works it warns once and falls back to the
-  keys panel frames).
+  `kill_on_drop`, respawn backoff), and `ScreenSource` (DS-184/DS-188/DS-191: captures the
+  bottom stripe of the screen). Backend detection runs at startup in this order:
+  (a) Wayland + KWin -> `kwin-screenshot`: one `org.kde.KWin.ScreenShot2` D-Bus call
+  per sample on the unique bus name owning that well-known name (the well-known
+  `org.kde.KWin` belongs to kwin_wayland_wrapper and does not export it), passing a
+  pipe write-end as the `h` argument; the image (raw or PNG, per the reply) is cropped
+  to the bottom stripe in Rust. The capture **method** is `screen.kwin_method`:
+  `"active-screen"` (default, `CaptureActiveScreen` — on the 2026-12-06 KWin build
+  `CaptureWorkspace` returns a complete but 100 % all-zero buffer, DS-191),
+  `"workspace"` (`CaptureWorkspace`), or `"screen:<output>"` (`CaptureScreen`, e.g.
+  `"screen:DP-1"`); all three share the same reply shape, so one parser serves them.
+  (b) other Wayland -> `ffmpeg -f pipewire` when the demuxer exists. (c) X11 session
+  -> `ffmpeg -f x11grab`. kmsgrab is only selectable via `screen.backend` (explicit
+  last resort). The XWayland root on KDE Wayland is black, so x11grab is never a
+  Wayland candidate (neither initial nor fallthrough). ffmpeg pipe backends crop
+  with `crop=iw:ih*stripe:0:ih*(1-stripe)`; geometry from `wlr-randr`/`xrandr`.
+  DS-191 fallthrough: when a running backend yields `screen.black_ticks` consecutive
+  all-black stripe frames it is **blacklisted for `screen.blacklist_secs`** and the
+  next unblacklisted candidate is probed (Wayland: kwin -> pipewire); expired
+  blacklist entries become eligible again; if all candidates are blacklisted the
+  source keeps re-probing every `screen.reprobe_secs` and logs that once per
+  blacklist window. "Found" means non-black: `screen backend found` /
+  `probe.mark_found()` fire only after a frame with stripe luminance >= BLACK_LUM.
+  The black-streak WARN is rate-limited to once per 60 s per backend. If no backend
+  works it warns once and falls back to the keys panel frames).
 - `src/writer.rs` — latest-wins offer slot drained at `writer_hz` as ONE `set`
   transaction per frame (port of salon-deck's `ColourWriter`: unchanged values
   skipped, ≤ `max_sets_per_frame` per drain, remainder stays pending). DS-187:
@@ -238,7 +251,11 @@ single transaction and runs off the consumer's event loop.
 
 - Unit: colour extraction on synthetic JPEG/PNG (solid colour survives JPEG q90,
   band splits left/right, dominant hue vs grey fallback), smoother blend/jump-snap,
-  brightness clamps, base64, config validation/allow-list (`cargo test -p ds-ambilight`).
+  brightness clamps, base64, config validation/allow-list, DS-191 `kwin_method`
+  parsing/validation, blacklist add/expiry/skip + Wayland fallthrough order
+  (kwin blacklisted -> pipewire next), the WARN rate gate, and a
+  `ScreenSource::sample` test driving black-then-bright frames through the
+  `DS_AMBILIGHT_SCREEN_CMD` hook (blacklist advance + found-only-on-luminance) (`cargo test -p ds-ambilight`).
 - Integration (`tests/vdev.rs`, boots a PRIVATE ds-vdev + real `ds-daemon --preview`
   on a temp dir; skips when the daemon binary is not built):
   - `selectors_resolve_and_drive_leds_end_to_end` — selectors resolve against the
@@ -295,7 +312,15 @@ logging + watcher re-fires), the helper is storm-proof by construction:
   source re-probes every `screen.reprobe_secs` (default 10 s) while no capture backend
   exists and re-probes after `screen.black_ticks` (default 5) consecutive all-black
   stripe frames, so a boot race (helper up before KWin/session bus) heals itself; the
-  `After=` ordering just avoids the race in the first place.
+  `After=` ordering just avoids the race in the first place. DS-191: a backend that
+  fires the black-streak is blacklisted for `screen.blacklist_secs` (default 300 s) and
+  the next candidate is probed instead (Wayland: kwin -> pipewire, never x11grab —
+  the XWayland root is black), so a broken capture method (KWin `CaptureWorkspace`
+  all-zero buffer) can no longer flap the probe loop; the default KWin method is
+  `CaptureActiveScreen` (`screen.kwin_method`). "Found" is only declared on a
+  non-black frame (stripe luminance >= BLACK_LUM), the black-streak WARN fires at
+  most once per 60 s per backend, and the all-blacklisted state is logged once per
+  blacklist window — never per tick.
 
 ## CPU
 

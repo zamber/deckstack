@@ -1255,6 +1255,8 @@ fn ds184_screen_config(port: u16) -> Config {
             backend: None,
             reprobe_secs: 10,
             black_ticks: 5,
+            kwin_method: Default::default(),
+            blacklist_secs: 300,
         },
         preview_port: Some(port),
         poll_hz: 10.0,
@@ -1679,6 +1681,7 @@ async fn ds189_black_stripe_triggers_reprobe_and_recovers() {
     let mut cfg = ds184_screen_config(port);
     cfg.screen.black_ticks = 3;
     cfg.screen.reprobe_secs = 1;
+    cfg.screen.blacklist_secs = 1; // DS-191: blacklisted hook must expire fast for recovery
     let mut pipeline = Pipeline::new(cfg, &dir.join("daemon.sock"), &dir.join("token")).unwrap();
     wait_map(&pipeline, Duration::from_secs(8), |m| {
         let placed = |k: &str| {

@@ -214,7 +214,7 @@ impl Camera {
 
 /// DS-184/DS-188 screen-capture backend: grab the bottom stripe of the primary
 /// monitor / workspace.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ScreenBackend {
     /// DS-188: native KWin capture on Wayland via D-Bus
     /// `org.kde.KWin.ScreenShot2.CaptureWorkspace` (raw BGRA into a caller fd).
@@ -252,6 +252,106 @@ impl ScreenBackend {
             "kmsgrab" => ScreenBackend::Kmsgrab,
             _ => return None,
         })
+    }
+}
+
+/// DS-191: which `org.kde.KWin.ScreenShot2` capture method the KWin backend
+/// calls per sample. On the incident box (KWin build of 2026-12-06)
+/// `CaptureWorkspace` returns a complete but 100 % all-zero buffer, while
+/// `CaptureActiveScreen` and `CaptureScreen <output>` return real pixels, so
+/// the default is `active-screen` (the active output = the monitor the deck
+/// sits under). Config key `screen.kwin_method`:
+/// `"active-screen"` (default) | `"workspace"` | `"screen:<output-name>"`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum KwinMethod {
+    /// `CaptureActiveScreen a{sv}h` — the active output (DS-191 default).
+    #[default]
+    ActiveScreen,
+    /// `CaptureWorkspace a{sv}h` — the whole workspace (all-black on some builds).
+    Workspace,
+    /// `CaptureScreen sa{sv}h <name>` — one explicit output, e.g. `screen:DP-1`.
+    Screen(String),
+}
+
+/// Shell single-quote `s` for interpolation into the `sh -c` capture command.
+fn shell_single_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+impl KwinMethod {
+    /// Parse the config string form. `screen:<name>` needs a non-empty output name.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "active-screen" => Some(Self::ActiveScreen),
+            "workspace" => Some(Self::Workspace),
+            _ => s
+                .strip_prefix("screen:")
+                .filter(|n| !n.is_empty())
+                .map(|n| Self::Screen(n.to_string())),
+        }
+    }
+
+    /// The config string form (`--dump-config` shows this).
+    pub fn as_str(&self) -> std::borrow::Cow<'_, str> {
+        match self {
+            Self::ActiveScreen => "active-screen".into(),
+            Self::Workspace => "workspace".into(),
+            Self::Screen(name) => format!("screen:{name}").into(),
+        }
+    }
+
+    /// The busctl method + argument fragment for this capture method — everything
+    /// after the interface name in `busctl --user call <owner> /org/kde/KWin/ScreenShot2
+    /// org.kde.KWin.ScreenShot2 <HERE>`. All three methods share the same reply
+    /// shape (`a{sv}` metadata + the image streamed into the caller's fd 3), so
+    /// `parse_shot_reply` is unchanged for all of them.
+    pub fn busctl_call(&self) -> String {
+        match self {
+            // same a{sv}h signature as CaptureWorkspace: options dict + fd
+            Self::ActiveScreen => {
+                "CaptureActiveScreen a{sv}h 1 include-cursor b false 3".to_string()
+            }
+            Self::Workspace => "CaptureWorkspace a{sv}h 1 include-cursor b false 3".to_string(),
+            // per-output: an extra `s` output-name argument before the dict
+            Self::Screen(name) => format!(
+                "CaptureScreen sa{{sv}}h {} 1 include-cursor b false 3",
+                shell_single_quote(name)
+            ),
+        }
+    }
+}
+
+impl serde::Serialize for KwinMethod {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for KwinMethod {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        KwinMethod::parse(&s).ok_or_else(|| {
+            serde::de::Error::custom(format!(
+                "bad screen.kwin_method {s:?} (want \"active-screen\" | \"workspace\" | \"screen:<output-name>\")"
+            ))
+        })
+    }
+}
+
+/// Identity of a probe candidate: a real detected/configured backend, or the
+/// `DS_AMBILIGHT_SCREEN_CMD` test hook. Used as the blacklist / log-gate key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BackendId {
+    Real(ScreenBackend),
+    TestHook,
+}
+
+impl BackendId {
+    pub fn name(self) -> &'static str {
+        match self {
+            BackendId::Real(b) => b.name(),
+            BackendId::TestHook => "test-hook",
+        }
     }
 }
 
@@ -315,6 +415,123 @@ pub fn detect_backend(
     }
 }
 
+/// DS-191: the full ordered candidate list for (re-)probing, from the same inputs
+/// as [`detect_backend`]. Wayland: kwin → pipewire, and NEVER x11grab (the
+/// XWayland root is black — no fallthrough to it on Wayland). X11 session:
+/// x11grab (with a real DISPLAY). kmsgrab stays explicit-config-only.
+pub fn candidate_backends(
+    session: Session,
+    kwin_running: bool,
+    ffmpeg_inputs: &[String],
+    has_display: bool,
+) -> Vec<ScreenBackend> {
+    let has = |name: &str| ffmpeg_inputs.iter().any(|f| f == name);
+    match session {
+        Session::Wayland => {
+            let mut v = Vec::new();
+            if kwin_running {
+                v.push(ScreenBackend::KwinScreenshot);
+            }
+            if has("pipewire") {
+                v.push(ScreenBackend::Pipewire);
+            }
+            v
+        }
+        Session::X11 => {
+            if has("x11grab") && has_display {
+                vec![ScreenBackend::X11Grab]
+            } else {
+                Vec::new()
+            }
+        }
+        Session::Other => Vec::new(),
+    }
+}
+
+/// DS-191: pure backend blacklist. A backend that fired the black-streak is
+/// blacklisted until `now + blacklist_secs`; entries expire and become eligible
+/// again. Clock is injected (`now`) so the logic is unit-testable.
+#[derive(Debug, Default)]
+pub struct Blacklist {
+    entries: Vec<(BackendId, std::time::Instant)>,
+}
+
+impl Blacklist {
+    pub fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+
+    /// Blacklist `b` for `secs` seconds from `now` (re-adding replaces the old
+    /// entry). Returns the expiry instant.
+    pub fn add(&mut self, b: BackendId, now: std::time::Instant, secs: u64) -> std::time::Instant {
+        let until = now + Duration::from_secs(secs.max(1));
+        self.entries.retain(|(e, _)| *e != b);
+        self.entries.push((b, until));
+        until
+    }
+
+    /// True while `b` is blacklisted at `now` (expired entries are not).
+    pub fn is_blacklisted(&self, b: BackendId, now: std::time::Instant) -> bool {
+        self.entries.iter().any(|(e, u)| *e == b && now < *u)
+    }
+
+    /// Drop expired entries; returns how many were dropped.
+    pub fn purge_expired(&mut self, now: std::time::Instant) -> usize {
+        let before = self.entries.len();
+        self.entries.retain(|(_, u)| now < *u);
+        before - self.entries.len()
+    }
+
+    /// `all` minus the blacklisted entries, order preserved.
+    pub fn eligible<I: IntoIterator<Item = BackendId>>(
+        &self,
+        all: I,
+        now: std::time::Instant,
+    ) -> Vec<BackendId> {
+        all.into_iter()
+            .filter(|b| !self.is_blacklisted(*b, now))
+            .collect()
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+/// DS-191 stormguard (DS-163..166): at most one logged emission per `window`
+/// per key. Pure struct, clock injected. The streak/state itself is still
+/// tracked every frame — only the log line is gated.
+pub struct RateGate<K: std::hash::Hash + Eq> {
+    window: Duration,
+    last: HashMap<K, std::time::Instant>,
+}
+
+impl<K: std::hash::Hash + Eq> RateGate<K> {
+    pub fn new(window: Duration) -> Self {
+        Self {
+            window,
+            last: HashMap::new(),
+        }
+    }
+
+    /// True when an emission for `key` at `now` may be logged (and records it).
+    pub fn allow(&mut self, key: K, now: std::time::Instant) -> bool {
+        if let Some(t) = self.last.get(&key) {
+            if now.duration_since(*t) < self.window {
+                return false;
+            }
+        }
+        self.last.insert(key, now);
+        true
+    }
+}
+
 /// Resolve the unique bus name that owns the well-known
 /// `org.kde.KWin.ScreenShot2` name, from `busctl --user list` output. The
 /// well-known `org.kde.KWin` name is owned by kwin_wayland_wrapper, which does
@@ -370,17 +587,28 @@ fn screenshot2_owner() -> Option<String> {
         .and_then(|o| parse_screenshot2_owner(&String::from_utf8_lossy(&o.stdout)))
 }
 
-fn probe_backend(cfg: &crate::config::ScreenCfg) -> Option<ScreenBackend> {
-    // explicit config override wins (the only way to select kmsgrab)
-    if let Some(b) = &cfg.backend {
-        return ScreenBackend::from_config(b);
+/// DS-191: all probe candidates in order. The test hook and an explicit
+/// `screen.backend` override each yield exactly one candidate (the override is
+/// the only way to select kmsgrab); otherwise the DS-188/DS-191 detection order
+/// (`candidate_backends`) applies.
+fn candidate_ids(cfg: &crate::config::ScreenCfg) -> Vec<BackendId> {
+    if std::env::var_os("DS_AMBILIGHT_SCREEN_CMD").is_some() {
+        return vec![BackendId::TestHook];
     }
-    detect_backend(
+    if let Some(b) = &cfg.backend {
+        return ScreenBackend::from_config(b)
+            .map(|b| vec![BackendId::Real(b)])
+            .unwrap_or_default();
+    }
+    candidate_backends(
         session_kind(),
         screenshot2_owner().is_some(),
         &ffmpeg_demuxers(),
         std::env::var_os("DISPLAY").is_some(),
     )
+    .into_iter()
+    .map(BackendId::Real)
+    .collect()
 }
 
 /// Parse `wlr-randr --json`: first enabled output with a current mode ->
@@ -613,9 +841,12 @@ pub fn frame_bottom_stripe(f: &Frame, stripe: f64) -> Frame {
     Frame { w: f.w, h: hs, rgb }
 }
 
-/// DS-188: convert a KWin raw BGRA workspace buffer (stride bytes per row) into
-/// an rgb24 `Frame` of the bottom `stripe` rows. KWin writes BGRA (QImage
-/// Format_BGRA8888), alpha 0xFF on an opaque screen.
+/// DS-188/DS-191: convert a KWin raw capture buffer (stride bytes per row) into
+/// an rgb24 `Frame` of the bottom `stripe` rows. The reply's `format u 16` is
+/// QImage `Format_RGBX8888`: on little-endian the bytes in memory are B,G,R,X,
+/// so the `[p2, p1, p0]` swap below stays correct. The reply metadata (and thus
+/// this byte order) is identical for `CaptureWorkspace`, `CaptureActiveScreen`
+/// and `CaptureScreen`, so one conversion serves all three DS-191 methods.
 pub fn kwin_stripe_frame(buf: &[u8], w: u32, h: u32, stride: u32, stripe: f64) -> Option<Frame> {
     let (y0, hs) = stripe_pixels(h, stripe);
     if stride < w * 4 || buf.len() < stride as usize * h as usize {
@@ -632,9 +863,11 @@ pub fn kwin_stripe_frame(buf: &[u8], w: u32, h: u32, stride: u32, stripe: f64) -
     Some(Frame { w, h: hs, rgb })
 }
 
-/// DS-188: one KWin ScreenShot2 workspace capture per sample. The method
-/// signature is `CaptureWorkspace a{sv}h -> a{sv}`: the CLIENT passes its own
-/// pipe write-end as the fd (busctl forwards its fd 3, which the shell points at
+/// DS-188/DS-191: one KWin ScreenShot2 capture per sample. The method
+/// (`CaptureActiveScreen` by default — DS-191, `CaptureWorkspace` returns an
+/// all-zero buffer on some KWin builds — or `CaptureScreen <output>`) has the
+/// same signature shape `… a{sv}h -> a{sv}`: the CLIENT passes its own pipe
+/// write-end as the fd (busctl forwards its fd 3, which the shell points at
 /// a temp file), and KWin streams the image into it. The reply line on stdout
 /// carries width/height/stride/type. The reply arrives BEFORE the image is fully
 /// written, so the shell keeps fd 3 open (`sleep`) and we poll the file until it
@@ -644,6 +877,7 @@ pub fn kwin_stripe_frame(buf: &[u8], w: u32, h: u32, stride: u32, stripe: f64) -
 /// export the object).
 struct KwinShots {
     stripe: f64,
+    method: KwinMethod,
     dest: String,
     shot: std::path::PathBuf,
     dir: std::path::PathBuf,
@@ -656,7 +890,7 @@ impl Drop for KwinShots {
 }
 
 impl KwinShots {
-    fn new(stripe: f64) -> Result<Self, String> {
+    fn new(stripe: f64, method: KwinMethod) -> Result<Self, String> {
         let dest = screenshot2_owner()
             .ok_or("org.kde.KWin.ScreenShot2 not on the user bus (is KWin running?)")?;
         let dir = std::env::temp_dir().join(format!(
@@ -671,6 +905,7 @@ impl KwinShots {
             .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
         Ok(Self {
             stripe,
+            method,
             dest,
             shot: dir.join("shot.bin"),
             dir,
@@ -679,13 +914,13 @@ impl KwinShots {
 
     async fn sample(&mut self) -> Option<Frame> {
         let _ = std::fs::remove_file(&self.shot);
+        let call = self.method.busctl_call();
         let mut child = Command::new("sh")
             .arg("-c")
-            .arg(
+            .arg(format!(
                 "exec 3>\"$0\"; busctl --user call \"$1\" /org/kde/KWin/ScreenShot2 \
-                 org.kde.KWin.ScreenShot2 CaptureWorkspace a{sv}h 1 include-cursor b false 3; \
-                 sleep 5",
-            )
+                 org.kde.KWin.ScreenShot2 {call}; sleep 5"
+            ))
             .arg(&self.shot)
             .arg(&self.dest)
             .stdout(std::process::Stdio::piped())
@@ -811,22 +1046,40 @@ impl ProbeState {
     }
 }
 
-/// DS-184/DS-188/DS-189 screen source: the bottom stripe of the screen/workspace.
+/// DS-184/DS-188/DS-189/DS-191 screen source: the bottom stripe of the screen.
 /// Pipe backends stream rawvideo rgb24 from a subprocess; the KWin backend takes
-/// one D-Bus screenshot per sample. The stripe is FACING-oriented, so the pipeline
-/// maps band rects with rot 0 for the "screen" frame (see frame_module_rot).
-/// DS-189: when no backend is found (boot: no session bus/KWin yet) the source
-/// re-probes every `screen.reprobe_secs`; when a running backend yields
-/// `screen.black_ticks` consecutive all-black frames it is torn down and
-/// re-probed. Transitions are logged once, never per tick.
+/// one D-Bus screenshot per sample (`screen.kwin_method`, default
+/// `CaptureActiveScreen`). The stripe is FACING-oriented, so the pipeline maps
+/// band rects with rot 0 for the "screen" frame (see frame_module_rot).
+/// DS-189: when no backend is running (boot: no session bus/KWin yet) the source
+/// re-probes every `screen.reprobe_secs`. DS-191: when a running backend yields
+/// `screen.black_ticks` consecutive all-black frames it is BLACKLISTED for
+/// `screen.blacklist_secs` and the next unblacklisted candidate is probed
+/// instead (Wayland: kwin → pipewire, never x11grab); expired entries become
+/// eligible again; if all candidates are blacklisted it keeps probing every
+/// `reprobe_secs` and logs that state once per blacklist window, never per tick.
+/// "Found" means NON-BLACK: `screen backend found` + `probe.mark_found()` fire
+/// only once the running backend produced a frame with stripe luminance >=
+/// BLACK_LUM. The black-streak WARN is rate-limited to once per 60 s per backend
+/// (stormguard DS-163..166); no per-frame/per-event logging anywhere.
 /// Test hook: `DS_AMBILIGHT_SCREEN_CMD` (spawn this instead of the detected
 /// backend) and `DS_AMBILIGHT_SCREEN_GEOM` ("WxH" stripe size override).
 pub struct ScreenSource {
     cfg: crate::config::ScreenCfg,
-    /// None = probing (no backend yet)
+    /// None = probing (no backend running)
     mode: Option<ScreenMode>,
+    /// Which candidate the running mode implements (blacklist/log key).
+    backend: Option<BackendId>,
     probe: ProbeState,
     black: Reprobe,
+    /// DS-191: blacklisted backends with their expiry instants.
+    blacklist: Blacklist,
+    /// DS-191: rate gate for the black-streak WARN (once per 60 s per backend).
+    warn_gate: RateGate<BackendId>,
+    /// DS-191: last time the "all backends blacklisted" line was logged.
+    all_black_logged: Option<std::time::Instant>,
+    /// DS-191: the running backend has produced a non-black frame.
+    found: bool,
 }
 
 enum ScreenMode {
@@ -841,21 +1094,41 @@ enum ScreenMode {
     Kwin(KwinShots),
 }
 
+/// DS-191: how often the black-streak WARN may fire per backend.
+pub const BLACK_WARN_WINDOW: Duration = Duration::from_secs(60);
+
 impl ScreenSource {
     pub fn start(cfg: &crate::config::ScreenCfg) -> Result<Self, String> {
         let mut src = Self {
             cfg: cfg.clone(),
             mode: None,
+            backend: None,
             probe: ProbeState::new(cfg.reprobe_secs),
             black: Reprobe::new(cfg.black_ticks),
+            blacklist: Blacklist::new(),
+            warn_gate: RateGate::new(BLACK_WARN_WINDOW),
+            all_black_logged: None,
+            found: false,
         };
-        match Self::build_mode(cfg) {
-            Ok((mode, name)) => {
-                crate::log_info!("ds-antilight: screen backend: {name}");
-                src.mode = Some(mode);
-                src.probe.mark_found();
-            }
-            Err(_) => {
+        // DS-191: start the first unblacklisted candidate right away, but do NOT
+        // mark found yet — "found" is only declared on a non-black frame (sample)
+        let now = std::time::Instant::now();
+        match src.pick_candidate(now) {
+            Some(id) => match Self::build_mode_for(&src.cfg, id) {
+                Ok((mode, name)) => {
+                    crate::log_info!("ds-antilight: screen backend candidate: {name}");
+                    src.mode = Some(mode);
+                    src.backend = Some(id);
+                }
+                Err(e) => {
+                    crate::log_info!(
+                        "ds-antilight: screen backend {} unavailable at startup ({e}); re-probing every {}s",
+                        id.name(),
+                        cfg.reprobe_secs
+                    );
+                }
+            },
+            None => {
                 crate::log_info!(
                     "ds-antilight: no screen backend at startup; re-probing every {}s",
                     cfg.reprobe_secs
@@ -865,10 +1138,23 @@ impl ScreenSource {
         Ok(src)
     }
 
-    /// Build the concrete source mode: test hook first, then backend detection.
-    fn build_mode(cfg: &crate::config::ScreenCfg) -> Result<(ScreenMode, &'static str), String> {
+    /// DS-191: the first candidate that is not blacklisted at `now`.
+    fn pick_candidate(&self, now: std::time::Instant) -> Option<BackendId> {
+        self.blacklist
+            .eligible(candidate_ids(&self.cfg), now)
+            .into_iter()
+            .next()
+    }
+
+    /// Build the concrete source mode for one candidate.
+    fn build_mode_for(
+        cfg: &crate::config::ScreenCfg,
+        id: BackendId,
+    ) -> Result<(ScreenMode, &'static str), String> {
         // test/override hook
-        if let Ok(cmd) = std::env::var("DS_AMBILIGHT_SCREEN_CMD") {
+        if id == BackendId::TestHook {
+            let cmd = std::env::var("DS_AMBILIGHT_SCREEN_CMD")
+                .map_err(|_| "DS_AMBILIGHT_SCREEN_CMD vanished".to_string())?;
             let geom = std::env::var("DS_AMBILIGHT_SCREEN_GEOM")
                 .ok()
                 .and_then(|g| {
@@ -886,15 +1172,16 @@ impl ScreenSource {
                     frame_bytes: (w as usize) * (h as usize) * 3,
                     retry_at: None,
                 },
-                "test-hook",
+                id.name(),
             ));
         }
-        let backend = probe_backend(cfg).ok_or(
-            "no screen capture backend found (Wayland: KWin ScreenShot2 or ffmpeg pipewire; X11: ffmpeg x11grab; kmsgrab via screen.backend only)",
-        )?;
+        let backend = match id {
+            BackendId::Real(b) => b,
+            BackendId::TestHook => unreachable!("handled above"),
+        };
         if backend == ScreenBackend::KwinScreenshot {
             return Ok((
-                ScreenMode::Kwin(KwinShots::new(cfg.stripe)?),
+                ScreenMode::Kwin(KwinShots::new(cfg.stripe, cfg.kwin_method.clone())?),
                 backend.name(),
             ));
         }
@@ -927,27 +1214,60 @@ impl ScreenSource {
     }
 
     /// Read one stripe frame. `None` when probing or on EOF/error (pipe respawns
-    /// with backoff; DS-189 re-probes the backend on the configured interval).
+    /// with backoff; DS-189/DS-191 re-probe the backend on the configured interval,
+    /// skipping blacklisted candidates).
     pub async fn sample(&mut self) -> Option<Frame> {
-        // DS-189: no backend running (boot race) -> re-probe on the interval
+        // DS-189/DS-191: no backend running (boot race, or blacklisted) ->
+        // re-probe on the interval, skipping blacklisted candidates
         if self.mode.is_none() {
             let now = std::time::Instant::now();
             if !self.probe.due(now) {
                 return None;
             }
-            match Self::build_mode(&self.cfg) {
-                Ok((mode, name)) => {
-                    crate::log_info!(
-                        "ds-antilight: screen backend found: {name}; re-probing stops"
-                    );
-                    self.probe.mark_found();
-                    self.mode = Some(mode);
-                }
-                Err(e) => {
-                    crate::log_debug!(
-                        "ds-antilight: no screen backend yet ({e}); next probe in {}s",
-                        self.cfg.reprobe_secs
-                    );
+            self.blacklist.purge_expired(now);
+            let cands = candidate_ids(&self.cfg);
+            match self.pick_candidate(now) {
+                Some(id) => match Self::build_mode_for(&self.cfg, id) {
+                    Ok((mode, name)) => {
+                        // DS-191: candidate started, but "found" is only declared on
+                        // a non-black frame below — a black backend cannot flap it
+                        crate::log_info!("ds-antilight: screen backend candidate: {name}");
+                        self.mode = Some(mode);
+                        self.backend = Some(id);
+                        self.found = false;
+                        self.black.reset();
+                    }
+                    Err(e) => {
+                        crate::log_debug!(
+                            "ds-antilight: screen backend {} failed to start ({e}); next probe in {}s",
+                            id.name(),
+                            self.cfg.reprobe_secs
+                        );
+                        self.probe.mark_failed(now);
+                        return None;
+                    }
+                },
+                None => {
+                    if cands.is_empty() {
+                        crate::log_debug!(
+                            "ds-antilight: no screen backend candidates; next probe in {}s",
+                            self.cfg.reprobe_secs
+                        );
+                    } else {
+                        // all candidates blacklisted: log once per blacklist window,
+                        // never per tick (stormguard DS-163..166)
+                        let window = Duration::from_secs(self.cfg.blacklist_secs.max(1));
+                        if self
+                            .all_black_logged
+                            .is_none_or(|t| now.duration_since(t) >= window)
+                        {
+                            crate::log_warn!(
+                                "ds-antilight: all screen backends blacklisted; retrying every {}s until one expires",
+                                self.cfg.reprobe_secs
+                            );
+                            self.all_black_logged = Some(now);
+                        }
+                    }
                     self.probe.mark_failed(now);
                     return None;
                 }
@@ -997,19 +1317,54 @@ impl ScreenSource {
                 }
             }
         }?;
-        // DS-189: a running backend that only yields all-black frames started too
-        // early or is the wrong one -> tear down and re-probe (logged once)
+        // DS-189/DS-191: luminance decides "found" and the black streak.
         let lum = crate::color::rel_luminance(frame.region_average([0.0, 0.0, 1.0, 1.0]));
+        if lum >= BLACK_LUM {
+            // DS-191: found means NON-BLACK — only now do we stop re-probing
+            if !self.found {
+                let name = self.backend.map(BackendId::name).unwrap_or("?");
+                crate::log_info!("ds-antilight: screen backend found: {name}; re-probing stops");
+                self.probe.mark_found();
+                self.found = true;
+            }
+            self.black.reset();
+            return Some(frame);
+        }
+        // all-black frame: the streak is tracked every frame; on fire, blacklist
+        // the running backend and fall through to the next candidate. The WARN
+        // itself is rate-limited to once per BLACK_WARN_WINDOW per backend.
         if self.black.note_frame(lum) {
-            crate::log_warn!(
-                "ds-antilight: {} consecutive all-black stripe frames; tearing down and re-probing the screen backend",
-                self.cfg.black_ticks
-            );
+            let now = std::time::Instant::now();
+            let id = self.backend.unwrap_or(BackendId::TestHook);
+            if self.warn_gate.allow(id, now) {
+                crate::log_warn!(
+                    "ds-antilight: {} consecutive all-black stripe frames on {}; blacklisting it for {}s",
+                    self.cfg.black_ticks,
+                    id.name(),
+                    self.cfg.blacklist_secs
+                );
+            }
+            self.blacklist.add(id, now, self.cfg.blacklist_secs);
+            let next = self.pick_candidate(now);
+            match next {
+                Some(n) => crate::log_info!(
+                    "ds-antilight: falling through to screen backend {}",
+                    n.name()
+                ),
+                None => crate::log_info!(
+                    "ds-antilight: no unblacklisted screen backend left; re-probing every {}s",
+                    self.cfg.reprobe_secs
+                ),
+            }
             self.black.reset();
             self.mode = None;
+            self.backend = None;
+            self.found = false;
             self.probe = ProbeState::new(self.cfg.reprobe_secs); // due immediately
             return None;
         }
+        // black but the streak has not fired yet: keep sampling the running
+        // backend, but do not count it as found
         Some(frame)
     }
 }
@@ -1313,5 +1668,292 @@ mod tests {
         assert!(joined.contains("crop=iw:ih*0.08:0:ih*(1-0.08)"), "{joined}");
         assert!(joined.contains("-pix_fmt rgb24"), "{joined}");
         assert!(joined.ends_with("pipe:1"), "{joined}");
+    }
+
+    // DS-191: KWin method selection
+
+    #[test]
+    fn ds191_kwin_method_parse_and_busctl_call() {
+        assert_eq!(
+            KwinMethod::parse("active-screen"),
+            Some(KwinMethod::ActiveScreen)
+        );
+        assert_eq!(KwinMethod::parse("workspace"), Some(KwinMethod::Workspace));
+        assert_eq!(
+            KwinMethod::parse("screen:DP-1"),
+            Some(KwinMethod::Screen("DP-1".into()))
+        );
+        // rejected
+        for bad in [
+            "",
+            "bogus",
+            "screen:",
+            "active_screen",
+            "SCREEN:DP-1",
+            "screen",
+        ] {
+            assert!(KwinMethod::parse(bad).is_none(), "{bad:?}");
+        }
+        // output names may themselves contain colons
+        assert_eq!(
+            KwinMethod::parse("screen:DP-1:x"),
+            Some(KwinMethod::Screen("DP-1:x".into()))
+        );
+        // config string round-trip
+        assert_eq!(KwinMethod::default().as_str(), "active-screen");
+        assert_eq!(KwinMethod::ActiveScreen.as_str(), "active-screen");
+        assert_eq!(KwinMethod::Workspace.as_str(), "workspace");
+        assert_eq!(KwinMethod::Screen("DP-1".into()).as_str(), "screen:DP-1");
+        // busctl call fragments: same a{sv}h shape, CaptureScreen adds the s arg
+        assert_eq!(
+            KwinMethod::ActiveScreen.busctl_call(),
+            "CaptureActiveScreen a{sv}h 1 include-cursor b false 3"
+        );
+        assert_eq!(
+            KwinMethod::Workspace.busctl_call(),
+            "CaptureWorkspace a{sv}h 1 include-cursor b false 3"
+        );
+        assert_eq!(
+            KwinMethod::Screen("DP-1".into()).busctl_call(),
+            "CaptureScreen sa{sv}h 'DP-1' 1 include-cursor b false 3"
+        );
+        // shell-quoting of a hostile output name
+        assert_eq!(
+            KwinMethod::Screen("x';rm -rf /;'".into()).busctl_call(),
+            "CaptureScreen sa{sv}h 'x'\\'';rm -rf /;'\\''' 1 include-cursor b false 3"
+        );
+        // serde: string form in JSON, unknown rejected
+        let v = serde_json::to_value(KwinMethod::Screen("HDMI-A-1".into())).unwrap();
+        assert_eq!(v, serde_json::json!("screen:HDMI-A-1"));
+        let m: KwinMethod = serde_json::from_value(serde_json::json!("workspace")).unwrap();
+        assert_eq!(m, KwinMethod::Workspace);
+        assert!(serde_json::from_value::<KwinMethod>(serde_json::json!("nope")).is_err());
+    }
+
+    // DS-191: blacklist add / expiry / skip
+
+    #[test]
+    fn ds191_blacklist_add_expiry_skip() {
+        use std::time::Instant;
+        let t0 = Instant::now();
+        let mut bl = Blacklist::new();
+        assert!(bl.is_empty());
+        assert!(!bl.is_blacklisted(BackendId::Real(ScreenBackend::KwinScreenshot), t0));
+        let until = bl.add(BackendId::Real(ScreenBackend::KwinScreenshot), t0, 300);
+        assert_eq!(until, t0 + Duration::from_secs(300));
+        assert!(bl.is_blacklisted(BackendId::Real(ScreenBackend::KwinScreenshot), t0));
+        assert!(bl.is_blacklisted(
+            BackendId::Real(ScreenBackend::KwinScreenshot),
+            t0 + Duration::from_secs(299)
+        ));
+        // expired at exactly `until`
+        assert!(!bl.is_blacklisted(
+            BackendId::Real(ScreenBackend::KwinScreenshot),
+            t0 + Duration::from_secs(300)
+        ));
+        // re-adding replaces (extends) the entry
+        let until2 = bl.add(
+            BackendId::Real(ScreenBackend::KwinScreenshot),
+            t0 + Duration::from_secs(10),
+            300,
+        );
+        assert_eq!(until2, t0 + Duration::from_secs(310));
+        assert_eq!(bl.len(), 1, "re-add replaces, not appends");
+        // other backends unaffected
+        assert!(!bl.is_blacklisted(BackendId::Real(ScreenBackend::Pipewire), t0));
+        // purge_expired drops only expired entries
+        bl.add(BackendId::Real(ScreenBackend::Pipewire), t0, 5);
+        assert_eq!(bl.purge_expired(t0 + Duration::from_secs(6)), 1);
+        assert_eq!(bl.len(), 1);
+        assert!(bl.is_blacklisted(
+            BackendId::Real(ScreenBackend::KwinScreenshot),
+            t0 + Duration::from_secs(6)
+        ));
+        assert_eq!(bl.purge_expired(t0 + Duration::from_secs(400)), 1);
+        assert!(bl.is_empty());
+        // eligible() preserves order and skips blacklisted
+        let mut bl = Blacklist::new();
+        let all = vec![
+            BackendId::Real(ScreenBackend::KwinScreenshot),
+            BackendId::Real(ScreenBackend::Pipewire),
+            BackendId::TestHook,
+        ];
+        bl.add(BackendId::Real(ScreenBackend::KwinScreenshot), t0, 300);
+        assert_eq!(
+            bl.eligible(all.clone(), t0),
+            vec![
+                BackendId::Real(ScreenBackend::Pipewire),
+                BackendId::TestHook
+            ]
+        );
+        // after expiry the entry is eligible again
+        assert_eq!(bl.eligible(all.clone(), t0 + Duration::from_secs(301)), all);
+        // secs clamped to >= 1
+        let mut bl = Blacklist::new();
+        let u = bl.add(BackendId::TestHook, t0, 0);
+        assert_eq!(u, t0 + Duration::from_secs(1));
+    }
+
+    // DS-191: fallthrough order — kwin blacklisted on Wayland -> pipewire next,
+    // and never x11grab on Wayland
+
+    #[test]
+    fn ds191_fallthrough_order_wayland_kwin_blacklisted() {
+        use std::time::Instant;
+        let t0 = Instant::now();
+        // Wayland + KWin + pipewire demuxer: candidate order kwin -> pipewire
+        let cands = candidate_backends(
+            Session::Wayland,
+            true,
+            &inputs(&["pipewire", "x11grab"]),
+            true, // DISPLAY set (XWayland) — still NO x11grab on Wayland
+        );
+        assert_eq!(
+            cands,
+            vec![ScreenBackend::KwinScreenshot, ScreenBackend::Pipewire],
+            "Wayland candidates: kwin -> pipewire, never x11grab"
+        );
+        let ids: Vec<BackendId> = cands.into_iter().map(BackendId::Real).collect();
+        let mut bl = Blacklist::new();
+        assert_eq!(
+            bl.eligible(ids.clone(), t0),
+            vec![
+                BackendId::Real(ScreenBackend::KwinScreenshot),
+                BackendId::Real(ScreenBackend::Pipewire)
+            ]
+        );
+        // kwin fires the black streak -> blacklisted -> pipewire is next
+        bl.add(BackendId::Real(ScreenBackend::KwinScreenshot), t0, 300);
+        assert_eq!(
+            bl.eligible(ids.clone(), t0),
+            vec![BackendId::Real(ScreenBackend::Pipewire)],
+            "kwin blacklisted on Wayland -> pipewire candidate"
+        );
+        // both blacklisted -> empty (keep probing, log once per window)
+        bl.add(BackendId::Real(ScreenBackend::Pipewire), t0, 300);
+        assert!(bl.eligible(ids.clone(), t0).is_empty());
+        // after expiry, kwin is eligible again
+        assert_eq!(
+            bl.eligible(ids.clone(), t0 + Duration::from_secs(301))
+                .len(),
+            2
+        );
+        // X11 session: x11grab only
+        assert_eq!(
+            candidate_backends(Session::X11, false, &inputs(&["x11grab"]), true),
+            vec![ScreenBackend::X11Grab]
+        );
+        assert!(candidate_backends(Session::X11, false, &inputs(&["x11grab"]), false).is_empty());
+        assert!(candidate_backends(Session::Other, true, &inputs(&["pipewire"]), true).is_empty());
+        // Wayland without KWin: pipewire only (no x11grab fallthrough)
+        assert_eq!(
+            candidate_backends(Session::Wayland, false, &inputs(&["x11grab"]), true),
+            Vec::<ScreenBackend>::new()
+        );
+    }
+
+    // DS-191: WARN rate-limit gate (once per window per key, clock injected)
+
+    #[test]
+    fn ds191_rate_gate_window_per_key() {
+        use std::time::Instant;
+        let t0 = Instant::now();
+        let mut g: RateGate<BackendId> = RateGate::new(Duration::from_secs(60));
+        let k = BackendId::Real(ScreenBackend::KwinScreenshot);
+        assert!(g.allow(k, t0), "first emission allowed");
+        assert!(
+            !g.allow(k, t0 + Duration::from_secs(1)),
+            "within window: gated"
+        );
+        assert!(!g.allow(k, t0 + Duration::from_secs(59)));
+        assert!(
+            g.allow(k, t0 + Duration::from_secs(60)),
+            "window elapsed: allowed again"
+        );
+        assert!(!g.allow(k, t0 + Duration::from_secs(61)));
+        // a different key is independent
+        let p = BackendId::Real(ScreenBackend::Pipewire);
+        assert!(g.allow(p, t0 + Duration::from_secs(61)));
+        assert!(g.allow(BackendId::TestHook, t0 + Duration::from_secs(61)));
+    }
+
+    /// DS-191 integration through `ScreenSource::sample`: the
+    /// `DS_AMBILIGHT_SCREEN_CMD` hook emits black frames, the black-streak fires,
+    /// the hook backend is blacklisted and skipped on re-probe (even though it
+    /// would now emit bright frames), and after the blacklist expires the
+    /// re-probed source is only marked "found" once a non-black frame arrives.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn ds191_screen_source_blacklist_advance_and_found_only_on_luminance() {
+        let tmp = tempfile::tempdir().unwrap();
+        let raw = tmp.path().join("stripe.raw");
+        let solid = |g: u8| {
+            let mut v = Vec::with_capacity(60 * 6 * 3);
+            for _ in 0..60 * 6 {
+                v.extend_from_slice(&[g, g, g]);
+            }
+            v
+        };
+        std::fs::write(&raw, solid(0)).unwrap(); // black frames
+        std::env::set_var(
+            "DS_AMBILIGHT_SCREEN_CMD",
+            format!("while true; do cat {}; sleep 0.02; done", raw.display()),
+        );
+        std::env::set_var("DS_AMBILIGHT_SCREEN_GEOM", "60x6");
+
+        let cfg = crate::config::ScreenCfg {
+            black_ticks: 3,
+            reprobe_secs: 1,
+            blacklist_secs: 1,
+            ..Default::default()
+        };
+        let mut src = ScreenSource::start(&cfg).unwrap();
+        assert_eq!(src.backend, Some(BackendId::TestHook));
+        assert!(!src.found, "not found before any non-black frame");
+
+        // 3 black frames: streak fires on the 3rd -> blacklist + teardown
+        assert!(src.sample().await.is_some(), "black frame still sampled");
+        assert!(src.sample().await.is_some());
+        assert!(src.probe.probing(), "still probing while black (not found)");
+        assert!(!src.found);
+        assert!(src.sample().await.is_none(), "streak fire tears down");
+        let now = std::time::Instant::now();
+        assert!(
+            src.blacklist.is_blacklisted(BackendId::TestHook, now),
+            "hook backend blacklisted after the black streak"
+        );
+        assert!(src.mode.is_none());
+        assert!(!src.found);
+
+        // the "session" now shows content: rewrite the stripe to bright gray —
+        // but the backend is blacklisted, so re-probe must SKIP it and return None
+        std::fs::write(&raw, solid(200)).unwrap();
+        assert!(
+            src.sample().await.is_none(),
+            "blacklisted backend is skipped even though it would emit bright frames now"
+        );
+        assert!(src.probe.probing(), "no candidate -> still probing");
+        assert!(!src.found, "found only on a non-black frame");
+
+        // wait out the blacklist (1 s) + reprobe interval; the re-probed hook now
+        // emits bright frames -> found, re-probing stops, frame is returned
+        tokio::time::sleep(Duration::from_millis(1300)).await;
+        let f = src
+            .sample()
+            .await
+            .expect("after blacklist expiry the hook is re-probed and yields a frame");
+        let lum = crate::color::rel_luminance(f.region_average([0.0, 0.0, 1.0, 1.0]));
+        assert!(lum >= BLACK_LUM, "bright frame, lum={lum}");
+        assert!(src.found, "found marked on the non-black frame");
+        assert!(!src.probe.probing(), "re-probing stops after found");
+        assert!(
+            !src.blacklist
+                .is_blacklisted(BackendId::TestHook, std::time::Instant::now()),
+            "blacklist expired"
+        );
+        // and it keeps sampling afterwards
+        assert!(src.sample().await.is_some());
+
+        std::env::remove_var("DS_AMBILIGHT_SCREEN_CMD");
+        std::env::remove_var("DS_AMBILIGHT_SCREEN_GEOM");
     }
 }
