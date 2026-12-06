@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-06
 - **Type:** bugfix (live incident: ambilight color-broken, re-probe flap loop)
-- **Status: Open**
+- **Status: Implemented (commit ff605307983fa6a6a5c0039a81c611bad44bd108)**
 
 ## Scope
 
