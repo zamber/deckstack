@@ -334,6 +334,7 @@ fn test_config(port: u16) -> Config {
         watch: Default::default(),
         brightness_step: 5,
         brightness_min_delta: 2,
+        brightness_hysteresis: 2,
         camera: Default::default(),
     };
     cfg.validate().unwrap();
@@ -1055,6 +1056,7 @@ fn ds181_config(port: u16) -> Config {
         watch: Default::default(),
         brightness_step: 5,
         brightness_min_delta: 2,
+        brightness_hysteresis: 2,
         camera: Default::default(),
     };
     cfg.validate().unwrap();
@@ -1290,6 +1292,7 @@ fn ds184_screen_config(port: u16) -> Config {
         watch: Default::default(),
         brightness_step: 5,
         brightness_min_delta: 2,
+        brightness_hysteresis: 2,
         camera: Default::default(),
     };
     cfg.validate().unwrap();
@@ -1714,6 +1717,142 @@ async fn ds189_black_stripe_triggers_reprobe_and_recovers() {
         got.0 > 60 && got.1 > 60 && got.2 > 60,
         "recovered colour {got:?}"
     );
+
+    std::env::remove_var("DS_AMBILIGHT_SCREEN_CMD");
+    std::env::remove_var("DS_AMBILIGHT_SCREEN_GEOM");
+}
+
+/// DS-190: raw frames alternating two nearby grays (103/104 -> raw brightness
+/// 57/58, straddling the 55/60 step edge) must produce ZERO backlight writes
+/// after the first thanks to hysteresis; a real change then writes once.
+fn alternating_raw(w: u32, h: u32, g1: u8, g2: u8, n_frames: usize) -> Vec<u8> {
+    let mut v = Vec::new();
+    for i in 0..n_frames {
+        let g = if i % 2 == 0 { g1 } else { g2 };
+        for _ in 0..(w * h) {
+            v.extend_from_slice(&[g, g, g]);
+        }
+    }
+    v
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ds190_boundary_oscillation_writes_nothing_hysteresis_holds() {
+    let _serial = SERIAL.lock().await;
+    let Some(_bin) = daemon_bin() else {
+        eprintln!("skip: target/debug/ds-daemon not built");
+        return;
+    };
+    let stack = Stack::start();
+    let dir = stack.dir();
+    let port = stack.port();
+    let mut c = connect_client(&dir);
+
+    ds_vdev::ctl::request(&stack.vdev_sock, "move keys 1-3-1").unwrap();
+    let all_placed = |d: &Value| {
+        let o = d.as_object().unwrap();
+        let placed = |k: &str| {
+            o.values()
+                .any(|x| x["kind"] == json!(k) && x["placement"].is_object())
+        };
+        placed("knobs") && placed("dial") && placed("keys")
+    };
+    let mut seated = false;
+    for slot in ["4-2", "4-4", "3-1", "2-4", "4-1", "1-4", "2-1"] {
+        ds_vdev::ctl::request(&stack.vdev_sock, &format!("move dial {slot}")).unwrap();
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(3) {
+            if all_placed(&get_devices(&mut c)) {
+                seated = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if seated {
+            break;
+        }
+    }
+    assert!(seated);
+    wait_devices(&mut c, Duration::from_secs(8), all_placed);
+
+    // hook: frames alternating gray 103/104 (raw brightness 57/58, boundary 55/60)
+    let tmp = tempfile::tempdir().unwrap();
+    let raw = tmp.path().join("stripe.raw");
+    std::fs::write(&raw, alternating_raw(60, 6, 103, 104, 12)).unwrap();
+    std::env::set_var(
+        "DS_AMBILIGHT_SCREEN_CMD",
+        format!("while true; do cat {}; sleep 0.02; done", raw.display()),
+    );
+    std::env::set_var("DS_AMBILIGHT_SCREEN_GEOM", "60x6");
+
+    let mut pipeline = Pipeline::new(
+        ds184_screen_config(port),
+        &dir.join("daemon.sock"),
+        &dir.join("token"),
+    )
+    .unwrap();
+    wait_map(&pipeline, Duration::from_secs(8), |m| {
+        let placed = |k: &str| {
+            m.devices
+                .values()
+                .any(|d| d.kind == k && d.placement.is_some())
+        };
+        placed("knobs") && placed("dial") && placed("keys")
+    });
+
+    // first write lands (raw ~57/58 -> quantized 55)
+    let mut v0 = None;
+    for _ in 0..15 {
+        tick_and_drain(&mut pipeline).await;
+        if let Some(v) = get_value(&mut c, "/controls/dial/brightness").and_then(|v| v.as_u64()) {
+            v0 = Some(v);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+    assert_eq!(v0, Some(55), "first write quantized to 55, got {v0:?}");
+
+    // 50 oscillating ticks: zero writes (hysteresis holds the bucket)
+    let w = pipeline.writer();
+    let sets0 = w.counters().1;
+    for _ in 0..50 {
+        tick_and_drain(&mut pipeline).await;
+    }
+    assert_eq!(
+        w.counters().1,
+        sets0,
+        "boundary oscillation must produce zero writes (sets {sets0} -> {})",
+        w.counters().1
+    );
+    assert_eq!(
+        get_value(&mut c, "/controls/dial/brightness").and_then(|v| v.as_u64()),
+        Some(55)
+    );
+
+    // a real change (solid gray 170 -> raw 85 -> quantized 85) writes once
+    std::fs::write(&raw, noisy_raw(60, 6, 170, 12)).unwrap();
+    let mut v2 = None;
+    for _ in 0..40 {
+        tick_and_drain(&mut pipeline).await;
+        if let Some(v) = get_value(&mut c, "/controls/dial/brightness").and_then(|v| v.as_u64()) {
+            if v != 55 {
+                v2 = Some(v);
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+    assert_eq!(
+        v2,
+        Some(85),
+        "real change lands once, quantized, got {v2:?}"
+    );
+    let sets2 = w.counters().1;
+    assert!(sets2 > sets0);
+    for _ in 0..20 {
+        tick_and_drain(&mut pipeline).await;
+    }
+    assert_eq!(w.counters().1, sets2, "silence after the real change");
 
     std::env::remove_var("DS_AMBILIGHT_SCREEN_CMD");
     std::env::remove_var("DS_AMBILIGHT_SCREEN_GEOM");

@@ -244,6 +244,12 @@ pub struct Config {
     /// this many points from the last written value, default 2.
     #[serde(default = "default_brightness_min_delta")]
     pub brightness_min_delta: u8,
+    /// DS-190: hysteresis in RAW brightness units: while the raw value stays within
+    /// this distance of the raw value that produced the last written bucket, the
+    /// bucket is kept — so boundary oscillation (raw hovering at a step edge) can
+    /// never flip the quantized value. Default 2, 0 disables.
+    #[serde(default = "default_brightness_hysteresis")]
+    pub brightness_hysteresis: u8,
     /// DS-165 config watch: reload ambilight.json only on real content change,
     /// at most once per min_interval_ms.
     #[serde(default)]
@@ -263,6 +269,9 @@ fn default_brightness_step() -> u8 {
     5
 }
 fn default_brightness_min_delta() -> u8 {
+    2
+}
+fn default_brightness_hysteresis() -> u8 {
     2
 }
 
@@ -358,6 +367,7 @@ impl Default for Config {
             watch: WatchCfg::default(),
             brightness_step: default_brightness_step(),
             brightness_min_delta: default_brightness_min_delta(),
+            brightness_hysteresis: default_brightness_hysteresis(),
             camera: CameraCfg::default(),
             screen: ScreenCfg::default(),
         }
@@ -437,6 +447,12 @@ impl Config {
             return Err(format!(
                 "brightness_min_delta {} out of range 1..=20",
                 self.brightness_min_delta
+            ));
+        }
+        if !(0..=20).contains(&self.brightness_hysteresis) {
+            return Err(format!(
+                "brightness_hysteresis {} out of range 0..=20",
+                self.brightness_hysteresis
             ));
         }
         if self.source == SourceKind::Screen {
@@ -594,6 +610,12 @@ mod tests {
         let v = serde_json::to_value(&cfg).unwrap();
         assert_eq!(v["brightness_step"], 5, "--dump-config shows it");
         assert_eq!(v["brightness_min_delta"], 2);
+        assert_eq!(v["brightness_hysteresis"], 2, "DS-190 default");
+        let bad = Config {
+            brightness_hysteresis: 99,
+            ..Config::default()
+        };
+        assert!(bad.validate().is_err());
         let bad = Config {
             brightness_step: 0,
             ..Config::default()

@@ -71,6 +71,9 @@ the file is absent). `--once` runs a single sample tick + drain (used by tests);
   "max_writes_per_sec": 10,              // DS-165 hard cap: set ops per rolling second
   "brightness_step": 5,                  // DS-187: quantize backlight brightness to steps of 5
   "brightness_min_delta": 2,             // DS-187: write only on a >= 2 point quantized jump
+  "brightness_hysteresis": 2,            // DS-190: keep the last bucket while the RAW value stays
+                                         // within 2 of the raw value that produced it (kills
+                                         // boundary oscillation: 57/58 at the 55/60 edge)
   "watch": {                             // DS-165 live config reload
     "enabled": true, "poll_ms": 250, "min_interval_ms": 500
   },
@@ -200,7 +203,11 @@ placement (handy to debug a seating).
   and written only when the quantized value moved at least `brightness_min_delta`
   from the last written value, so ±1-2 capture noise in the source frames cannot
   flicker the deck backlight in a loop. LED colour values keep the
-  `change_threshold` compare.
+  `change_threshold` compare. DS-190 adds hysteresis on top: the writer remembers
+  the RAW value behind each written bucket (`last_raw`) and keeps the bucket while
+  the new raw value is within `brightness_hysteresis` (default 2) of it, so a stripe
+  luminance hovering at a step boundary flips nothing (0 writes), while a real move
+  beyond the margin re-quantizes and writes once (min_delta still applies).
 - `src/placement.rs` — DS-159 placement client: subscribes `/devices` +
   `/deck/device/*` on the control socket, pools events 75 ms per burst, does ONE
   `get /devices` resync per burst (after a subscribe handshake so nothing is missed),

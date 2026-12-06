@@ -84,6 +84,11 @@ struct WriterInner {
     /// far from the last written value (numeric paths used to compare exactly, so
     /// ±1 capture noise flickered the deck backlight in a loop).
     brightness_min_delta: u8,
+    /// DS-190: hysteresis in raw units — keep the last written bucket while the raw
+    /// value stays within this distance of the raw value that produced it.
+    brightness_hysteresis: u8,
+    /// Raw (pre-quantization) brightness per backlight path at the last write.
+    last_raw: HashMap<String, u8>,
     /// Timestamps of writes in the current rolling 1 s window.
     write_times: VecDeque<Instant>,
     /// Counters for logs/tests.
@@ -297,6 +302,7 @@ impl LedWriter {
         max_writes_per_sec: u32,
         brightness_step: u8,
         brightness_min_delta: u8,
+        brightness_hysteresis: u8,
     ) -> Self {
         Self {
             inner: Arc::new(Mutex::new(WriterInner {
@@ -312,6 +318,8 @@ impl LedWriter {
                 max_writes_per_sec: max_writes_per_sec.max(1) as usize,
                 brightness_step: brightness_step.max(1),
                 brightness_min_delta: brightness_min_delta.max(1),
+                brightness_hysteresis,
+                last_raw: HashMap::new(),
                 write_times: VecDeque::new(),
                 frames: 0,
                 sets: 0,
@@ -359,6 +367,7 @@ impl LedWriter {
         max_writes_per_sec: u32,
         brightness_step: u8,
         brightness_min_delta: u8,
+        brightness_hysteresis: u8,
     ) {
         let mut i = self.inner.lock().unwrap();
         i.change_threshold = change_threshold;
@@ -369,6 +378,7 @@ impl LedWriter {
         i.max_writes_per_sec = max_writes_per_sec.max(1) as usize;
         i.brightness_step = brightness_step.max(1);
         i.brightness_min_delta = brightness_min_delta.max(1);
+        i.brightness_hysteresis = brightness_hysteresis;
     }
 
     /// Store the newest plan, replacing any undrained one (latest-wins).
@@ -428,18 +438,38 @@ impl LedWriter {
             // written when the quantized value moved at least brightness_min_delta
             // from the last written value — capture noise of ±1-2 in the source
             // frames must not flicker the deck
+            let mut raw_v: Option<u8> = None;
             if is_backlight_path(&path) {
                 if let Some(v) = value.as_u64() {
+                    let raw = v as u8;
+                    raw_v = Some(raw);
                     let qmin = crate::color::quantize_brightness(
                         inner.min_screen_brightness,
                         inner.brightness_step,
                     )
                     .max(inner.min_screen_brightness);
-                    let q = crate::color::quantize_brightness(
-                        (v as u8).max(inner.min_screen_brightness),
+                    let q_raw = crate::color::quantize_brightness(
+                        raw.max(inner.min_screen_brightness),
                         inner.brightness_step,
                     )
                     .max(qmin);
+                    // DS-190 hysteresis: while the raw value stays within
+                    // brightness_hysteresis of the raw value that produced the last
+                    // written bucket, keep that bucket — boundary oscillation
+                    // (raw hovering at a step edge, e.g. 57/58 at the 55/60 edge)
+                    // then produces zero writes
+                    let q = match (inner.last.get(&path), inner.last_raw.get(&path)) {
+                        (Some(prev), Some(r)) if prev.is_u64() => {
+                            if (raw as i32 - i32::from(*r)).abs()
+                                <= i32::from(inner.brightness_hysteresis)
+                            {
+                                prev.as_u64().unwrap() as u8
+                            } else {
+                                q_raw
+                            }
+                        }
+                        _ => q_raw,
+                    };
                     value = json!(q);
                 }
             }
@@ -475,6 +505,9 @@ impl LedWriter {
                 continue;
             }
             ops.push(json!({"op": "set", "path": path, "value": value.clone()}));
+            if let Some(r) = raw_v {
+                inner.last_raw.insert(path.clone(), r);
+            }
             inner.last.insert(path, value);
         }
         if !remaining.is_empty() {
@@ -746,7 +779,7 @@ mod tests {
     }
 
     fn test_writer(client: ds_client::Client, sock: &std::path::Path) -> LedWriter {
-        let w = LedWriter::new(client, 0, 4, 15, vec![], 8, 100, 5, 2);
+        let w = LedWriter::new(client, 0, 4, 15, vec![], 8, 100, 5, 2, 2);
         w.set_reconnect_ctx(sock.to_path_buf(), sock.parent().unwrap().join("token"));
         w.resubscribe(&["/devices".to_string(), "/deck/device/*".to_string()]);
         w
@@ -928,7 +961,7 @@ mod tests {
             c.authenticate_token_file(Some(&token)).unwrap();
             c
         };
-        let w = LedWriter::new(client, 0, 4, 15, vec![], 8, 100, 5, 2);
+        let w = LedWriter::new(client, 0, 4, 15, vec![], 8, 100, 5, 2, 2);
         w.set_reconnect_ctx(sock.clone(), token.clone());
 
         // 1) healthy write lands
@@ -1015,5 +1048,44 @@ mod tests {
             assert_eq!(w.drain_once().unwrap(), 0);
         }
         assert_eq!(fake.stats.sets_ok.load(AOrd::Relaxed), 2);
+    }
+    #[test]
+    fn ds190_hysteresis_kills_boundary_oscillation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = FakeDaemon::start(tmp.path(), false);
+        // step 5, min_delta 2, hysteresis 2 (test_writer defaults)
+        let w = test_writer(fake.client(), &fake.sock);
+        let bri_plan = |b: u8| FramePlan {
+            leds: vec![],
+            backlights: vec![("/controls/dial/brightness".to_string(), b)],
+            screen_brightness: 50,
+        };
+        // first write: raw 57 -> quantize round-nearest step 5 -> 55
+        w.offer(bri_plan(57));
+        assert_eq!(w.drain_once().unwrap(), 1);
+        assert_eq!(fake.stats.sets_ok.load(AOrd::Relaxed), 1);
+        // boundary oscillation 57/58 (quantize would flip 55<->60): hysteresis
+        // keeps bucket 55 because |raw - last_raw| <= 2 -> ZERO writes
+        for i in 0..50u8 {
+            w.offer(bri_plan(if i % 2 == 0 { 57 } else { 58 }));
+            assert_eq!(
+                w.drain_once().unwrap(),
+                0,
+                "oscillation tick {i} must not write"
+            );
+        }
+        assert_eq!(fake.stats.sets_ok.load(AOrd::Relaxed), 1);
+        // margin respected: raw 60 is 3 away from last_raw 57 (> hysteresis 2)
+        // -> re-quantize -> 60, delta 5 >= min_delta 2 -> exactly one write
+        w.offer(bri_plan(60));
+        assert_eq!(w.drain_once().unwrap(), 1);
+        assert_eq!(fake.stats.sets_ok.load(AOrd::Relaxed), 2);
+        // a real move 60 -> 40 writes once (delta 20)
+        w.offer(bri_plan(40));
+        assert_eq!(w.drain_once().unwrap(), 1);
+        // and 41 stays sticky to 40
+        w.offer(bri_plan(41));
+        assert_eq!(w.drain_once().unwrap(), 0);
+        assert_eq!(fake.stats.sets_ok.load(AOrd::Relaxed), 3);
     }
 }

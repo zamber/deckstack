@@ -180,6 +180,7 @@ impl Pipeline {
             cfg.max_writes_per_sec,
             cfg.brightness_step,
             cfg.brightness_min_delta,
+            cfg.brightness_hysteresis,
         );
         let source = match cfg.source {
             SourceKind::ScreenFrames => frames_source(&cfg, socket, token_file)?,
@@ -241,6 +242,7 @@ impl Pipeline {
             cfg.max_writes_per_sec,
             cfg.brightness_step,
             cfg.brightness_min_delta,
+            cfg.brightness_hysteresis,
         );
         self.cfg = cfg;
         let (_, map) = self.placement.current();
