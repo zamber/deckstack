@@ -76,7 +76,8 @@ the file is absent). `--once` runs a single sample tick + drain (used by tests);
   },
   "camera": { "device": "/dev/video0", "width": 640, "height": 480, "fps": 10 },
   "screen": { "stripe": 0.08, "fps": 5, "width_bands": 0,   // DS-184/DS-188, source "screen"
-              "backend": null }   // optional explicit: kwin-screenshot|wf-recorder|pipewire|x11grab|kmsgrab
+              "backend": null,                            // optional explicit backend (kmsgrab only via this)
+              "reprobe_secs": 10, "black_ticks": 5 }       // DS-189 boot-race re-probe
 }
 ```
 
@@ -282,7 +283,12 @@ logging + watcher re-fires), the helper is storm-proof by construction:
   bursts).
 - **systemd**: `ds-antilight.service.example` ships `Environment=RUST_LOG=info` plus
   `RateLimitIntervalSec=30s` / `RateLimitBurst=200` (the DS-163 storm-guard drop-ins
-  folded into packaging) as a journal-level backstop.
+  folded into packaging) as a journal-level backstop, and
+  `After=deckstack.service dbus.service graphical-session.target`. DS-189: the screen
+  source re-probes every `screen.reprobe_secs` (default 10 s) while no capture backend
+  exists and re-probes after `screen.black_ticks` (default 5) consecutive all-black
+  stripe frames, so a boot race (helper up before KWin/session bus) heals itself; the
+  `After=` ordering just avoids the race in the first place.
 
 ## CPU
 

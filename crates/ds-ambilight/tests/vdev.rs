@@ -1251,6 +1251,8 @@ fn ds184_screen_config(port: u16) -> Config {
             fps: 5,
             width_bands: 0,
             backend: None,
+            reprobe_secs: 10,
+            black_ticks: 5,
         },
         preview_port: Some(port),
         poll_hz: 10.0,
@@ -1612,6 +1614,105 @@ async fn ds187_noisy_static_screen_does_not_flicker_backlight() {
     assert_eq!(
         get_value(&mut c, "/controls/dial/brightness").and_then(|v| v.as_u64()),
         Some(85)
+    );
+
+    std::env::remove_var("DS_AMBILIGHT_SCREEN_CMD");
+    std::env::remove_var("DS_AMBILIGHT_SCREEN_GEOM");
+}
+
+/// DS-189 integration: the screen-source hook starts all-black; after
+/// `black_ticks` consecutive black frames the source must tear down and
+/// re-probe. Rewriting the hook file to a colour mid-test, the re-probed
+/// source picks it up and the base LED leaves black within a few ticks.
+#[tokio::test(flavor = "multi_thread")]
+async fn ds189_black_stripe_triggers_reprobe_and_recovers() {
+    let _serial = SERIAL.lock().await;
+    let Some(_bin) = daemon_bin() else {
+        eprintln!("skip: target/debug/ds-daemon not built");
+        return;
+    };
+    let stack = Stack::start();
+    let dir = stack.dir();
+    let port = stack.port();
+    let mut c = connect_client(&dir);
+
+    ds_vdev::ctl::request(&stack.vdev_sock, "move keys 1-3-1").unwrap();
+    let all_placed = |d: &Value| {
+        let o = d.as_object().unwrap();
+        let placed = |k: &str| {
+            o.values()
+                .any(|x| x["kind"] == json!(k) && x["placement"].is_object())
+        };
+        placed("knobs") && placed("dial") && placed("keys")
+    };
+    let mut seated = false;
+    for slot in ["4-2", "4-4", "3-1", "2-4", "4-1", "1-4", "2-1"] {
+        ds_vdev::ctl::request(&stack.vdev_sock, &format!("move dial {slot}")).unwrap();
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(3) {
+            if all_placed(&get_devices(&mut c)) {
+                seated = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if seated {
+            break;
+        }
+    }
+    assert!(seated);
+    wait_devices(&mut c, Duration::from_secs(8), all_placed);
+
+    // hook: loop a raw file that starts BLACK
+    let tmp = tempfile::tempdir().unwrap();
+    let raw = tmp.path().join("stripe.raw");
+    std::fs::write(&raw, noisy_raw(60, 6, 0, 12)).unwrap(); // black frames
+    std::env::set_var(
+        "DS_AMBILIGHT_SCREEN_CMD",
+        format!("while true; do cat {}; sleep 0.02; done", raw.display()),
+    );
+    std::env::set_var("DS_AMBILIGHT_SCREEN_GEOM", "60x6");
+
+    let mut cfg = ds184_screen_config(port);
+    cfg.screen.black_ticks = 3;
+    cfg.screen.reprobe_secs = 1;
+    let mut pipeline = Pipeline::new(cfg, &dir.join("daemon.sock"), &dir.join("token")).unwrap();
+    wait_map(&pipeline, Duration::from_secs(8), |m| {
+        let placed = |k: &str| {
+            m.devices
+                .values()
+                .any(|d| d.kind == k && d.placement.is_some())
+        };
+        placed("knobs") && placed("dial") && placed("keys")
+    });
+
+    // tick through the black streak: after 3 black frames the source re-probes
+    // (hook respawns, still black) — base led stays black or unwritten
+    for _ in 0..6 {
+        tick_and_drain(&mut pipeline).await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+
+    // now the "session came up": the stripe file becomes coloured
+    std::fs::write(&raw, noisy_raw(60, 6, 150, 12)).unwrap();
+    let mut got = None;
+    for _ in 0..30 {
+        tick_and_drain(&mut pipeline).await;
+        if let Some(v) = get_value(&mut c, "/controls/base/led") {
+            if let Some(col) = color_of(&v) {
+                if col.0 > 60 {
+                    got = Some(col);
+                    break;
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+    let got =
+        got.expect("base led must leave black after the stripe turns coloured (reprobe recovery)");
+    assert!(
+        got.0 > 60 && got.1 > 60 && got.2 > 60,
+        "recovered colour {got:?}"
     );
 
     std::env::remove_var("DS_AMBILIGHT_SCREEN_CMD");

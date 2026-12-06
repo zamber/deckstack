@@ -17,7 +17,9 @@
 [Unit]
 Description=ds-antilight — deckstack ambilight helper (frames -> LED/backlight state via the daemon socket, no HID)
 Documentation=https://deckstack.dev/contracts/consumers
-After=deckstack.service
+After=deckstack.service dbus.service graphical-session.target
+# DS-189: the screen source re-probes every 10 s when no capture backend exists
+# yet, so starting before the session/KWin is up is harmless anyway.
 # Do not hard-require the daemon unit: the helper reconnects with backoff on its own.
 Wants=deckstack.service
 

@@ -740,14 +740,93 @@ impl KwinShots {
     }
 }
 
-/// DS-184/DS-188 screen source: the bottom stripe of the screen/workspace. Pipe
-/// backends stream rawvideo rgb24 from a subprocess; the KWin backend takes one
-/// D-Bus screenshot per sample. The stripe is FACING-oriented, so the pipeline
+/// DS-189: stripe average luminance below this counts as an all-black frame.
+pub const BLACK_LUM: f64 = 0.01;
+
+/// DS-189 black-streak detector: pure, unit-testable. `note_frame` returns true
+/// exactly once when `black_ticks` consecutive all-black frames were seen.
+pub struct Reprobe {
+    pub black_ticks: u32,
+    streak: u32,
+    fired: bool,
+}
+
+impl Reprobe {
+    pub fn new(black_ticks: u32) -> Self {
+        Self {
+            black_ticks: black_ticks.max(1),
+            streak: 0,
+            fired: false,
+        }
+    }
+    /// Feed one frame's stripe luminance; true = tear down and re-probe now.
+    pub fn note_frame(&mut self, lum: f64) -> bool {
+        if lum < BLACK_LUM {
+            self.streak += 1;
+            if !self.fired && self.streak >= self.black_ticks {
+                self.fired = true;
+                return true;
+            }
+        } else {
+            self.streak = 0;
+            self.fired = false;
+        }
+        false
+    }
+    pub fn reset(&mut self) {
+        self.streak = 0;
+        self.fired = false;
+    }
+    pub fn streak(&self) -> u32 {
+        self.streak
+    }
+}
+
+/// DS-189 probe scheduler: `next_at = None` means a backend is running (not
+/// probing); `Some(t)` means probe again at/after `t`.
+pub struct ProbeState {
+    next_at: Option<std::time::Instant>,
+    pub reprobe_secs: u64,
+}
+
+impl ProbeState {
+    /// Due immediately on the first sample (boot race: probe right away).
+    pub fn new(reprobe_secs: u64) -> Self {
+        Self {
+            next_at: Some(std::time::Instant::now()),
+            reprobe_secs: reprobe_secs.max(1),
+        }
+    }
+    pub fn probing(&self) -> bool {
+        self.next_at.is_some()
+    }
+    pub fn due(&self, now: std::time::Instant) -> bool {
+        self.next_at.is_some_and(|t| now >= t)
+    }
+    pub fn mark_failed(&mut self, now: std::time::Instant) {
+        self.next_at = Some(now + Duration::from_secs(self.reprobe_secs));
+    }
+    pub fn mark_found(&mut self) {
+        self.next_at = None;
+    }
+}
+
+/// DS-184/DS-188/DS-189 screen source: the bottom stripe of the screen/workspace.
+/// Pipe backends stream rawvideo rgb24 from a subprocess; the KWin backend takes
+/// one D-Bus screenshot per sample. The stripe is FACING-oriented, so the pipeline
 /// maps band rects with rot 0 for the "screen" frame (see frame_module_rot).
+/// DS-189: when no backend is found (boot: no session bus/KWin yet) the source
+/// re-probes every `screen.reprobe_secs`; when a running backend yields
+/// `screen.black_ticks` consecutive all-black frames it is torn down and
+/// re-probed. Transitions are logged once, never per tick.
 /// Test hook: `DS_AMBILIGHT_SCREEN_CMD` (spawn this instead of the detected
 /// backend) and `DS_AMBILIGHT_SCREEN_GEOM` ("WxH" stripe size override).
 pub struct ScreenSource {
-    mode: ScreenMode,
+    cfg: crate::config::ScreenCfg,
+    /// None = probing (no backend yet)
+    mode: Option<ScreenMode>,
+    probe: ProbeState,
+    black: Reprobe,
 }
 
 enum ScreenMode {
@@ -764,6 +843,30 @@ enum ScreenMode {
 
 impl ScreenSource {
     pub fn start(cfg: &crate::config::ScreenCfg) -> Result<Self, String> {
+        let mut src = Self {
+            cfg: cfg.clone(),
+            mode: None,
+            probe: ProbeState::new(cfg.reprobe_secs),
+            black: Reprobe::new(cfg.black_ticks),
+        };
+        match Self::build_mode(cfg) {
+            Ok((mode, name)) => {
+                crate::log_info!("ds-antilight: screen backend: {name}");
+                src.mode = Some(mode);
+                src.probe.mark_found();
+            }
+            Err(_) => {
+                crate::log_info!(
+                    "ds-antilight: no screen backend at startup; re-probing every {}s",
+                    cfg.reprobe_secs
+                );
+            }
+        }
+        Ok(src)
+    }
+
+    /// Build the concrete source mode: test hook first, then backend detection.
+    fn build_mode(cfg: &crate::config::ScreenCfg) -> Result<(ScreenMode, &'static str), String> {
         // test/override hook
         if let Ok(cmd) = std::env::var("DS_AMBILIGHT_SCREEN_CMD") {
             let geom = std::env::var("DS_AMBILIGHT_SCREEN_GEOM")
@@ -774,8 +877,8 @@ impl ScreenSource {
                 })
                 .unwrap_or((480, 24));
             let (w, h) = geom;
-            return Ok(Self {
-                mode: ScreenMode::Pipe {
+            return Ok((
+                ScreenMode::Pipe {
                     cmd: vec!["sh".into(), "-c".into(), cmd],
                     w,
                     h,
@@ -783,23 +886,25 @@ impl ScreenSource {
                     frame_bytes: (w as usize) * (h as usize) * 3,
                     retry_at: None,
                 },
-            });
+                "test-hook",
+            ));
         }
         let backend = probe_backend(cfg).ok_or(
             "no screen capture backend found (Wayland: KWin ScreenShot2 or ffmpeg pipewire; X11: ffmpeg x11grab; kmsgrab via screen.backend only)",
         )?;
         if backend == ScreenBackend::KwinScreenshot {
-            return Ok(Self {
-                mode: ScreenMode::Kwin(KwinShots::new(cfg.stripe)?),
-            });
+            return Ok((
+                ScreenMode::Kwin(KwinShots::new(cfg.stripe)?),
+                backend.name(),
+            ));
         }
         let geom = screen_geometry()
             .ok_or("cannot determine primary screen geometry (wlr-randr/xrandr)")?;
         let (_, _, w, h) = geom;
         let (_, hs) = stripe_pixels(h, cfg.stripe);
         let cmd = backend_command(backend, geom, cfg.stripe, cfg.fps);
-        Ok(Self {
-            mode: ScreenMode::Pipe {
+        Ok((
+            ScreenMode::Pipe {
                 cmd,
                 w,
                 h: hs,
@@ -807,7 +912,8 @@ impl ScreenSource {
                 frame_bytes: (w as usize) * (hs as usize) * 3,
                 retry_at: None,
             },
-        })
+            backend.name(),
+        ))
     }
 
     async fn spawn_pipe(cmd: &[String], slot: &mut Option<Child>) -> std::io::Result<()> {
@@ -820,9 +926,34 @@ impl ScreenSource {
         Ok(())
     }
 
-    /// Read one stripe frame. `None` on EOF/error (respawn with backoff).
+    /// Read one stripe frame. `None` when probing or on EOF/error (pipe respawns
+    /// with backoff; DS-189 re-probes the backend on the configured interval).
     pub async fn sample(&mut self) -> Option<Frame> {
-        match &mut self.mode {
+        // DS-189: no backend running (boot race) -> re-probe on the interval
+        if self.mode.is_none() {
+            let now = std::time::Instant::now();
+            if !self.probe.due(now) {
+                return None;
+            }
+            match Self::build_mode(&self.cfg) {
+                Ok((mode, name)) => {
+                    crate::log_info!(
+                        "ds-antilight: screen backend found: {name}; re-probing stops"
+                    );
+                    self.probe.mark_found();
+                    self.mode = Some(mode);
+                }
+                Err(e) => {
+                    crate::log_debug!(
+                        "ds-antilight: no screen backend yet ({e}); next probe in {}s",
+                        self.cfg.reprobe_secs
+                    );
+                    self.probe.mark_failed(now);
+                    return None;
+                }
+            }
+        }
+        let frame = match self.mode.as_mut().unwrap() {
             ScreenMode::Kwin(k) => k.sample().await,
             ScreenMode::Pipe {
                 cmd,
@@ -861,11 +992,25 @@ impl ScreenSource {
                     _ => {
                         let _ = ch.kill().await;
                         *retry_at = Some(std::time::Instant::now() + Duration::from_secs(2));
-                        None
+                        return None;
                     }
                 }
             }
+        }?;
+        // DS-189: a running backend that only yields all-black frames started too
+        // early or is the wrong one -> tear down and re-probe (logged once)
+        let lum = crate::color::rel_luminance(frame.region_average([0.0, 0.0, 1.0, 1.0]));
+        if self.black.note_frame(lum) {
+            crate::log_warn!(
+                "ds-antilight: {} consecutive all-black stripe frames; tearing down and re-probing the screen backend",
+                self.cfg.black_ticks
+            );
+            self.black.reset();
+            self.mode = None;
+            self.probe = ProbeState::new(self.cfg.reprobe_secs); // due immediately
+            return None;
         }
+        Some(frame)
     }
 }
 
@@ -1049,6 +1194,62 @@ mod tests {
         let st = frame_bottom_stripe(&full, 0.5);
         assert_eq!((st.w, st.h), (8, 2));
         assert_eq!(&st.rgb[0..3], &[0, 200, 0]);
+    }
+
+    #[test]
+    fn ds189_reprobe_black_streak_fires_once() {
+        let mut r = Reprobe::new(5);
+        for i in 1..5 {
+            assert!(!r.note_frame(0.0), "streak {i} < 5 must not fire");
+            assert_eq!(r.streak(), i);
+        }
+        assert!(r.note_frame(0.0), "5th consecutive black frame fires");
+        // fires exactly once: further black frames do not re-fire
+        assert!(!r.note_frame(0.0));
+        assert!(!r.note_frame(0.0));
+        // a non-black frame resets the streak (and re-arms)
+        assert!(!r.note_frame(0.5));
+        assert_eq!(r.streak(), 0);
+        for _ in 0..4 {
+            assert!(!r.note_frame(0.0));
+        }
+        assert!(r.note_frame(0.0), "fires again after a reset + new streak");
+        // threshold just below BLACK_LUM counts as black; just above does not
+        let mut r = Reprobe::new(1);
+        assert!(r.note_frame(BLACK_LUM - 0.001));
+        let mut r = Reprobe::new(1);
+        assert!(!r.note_frame(BLACK_LUM + 0.001));
+        // reset clears
+        r.reset();
+        assert_eq!(r.streak(), 0);
+    }
+
+    #[test]
+    fn ds189_probe_state_transitions() {
+        use std::time::Instant;
+        let mut p = ProbeState::new(10);
+        assert!(p.probing());
+        let t0 = Instant::now();
+        assert!(p.due(t0), "due immediately at startup (boot race)");
+        p.mark_failed(t0);
+        assert!(p.probing());
+        assert!(
+            !p.due(t0 + Duration::from_secs(9)),
+            "not due before the interval"
+        );
+        assert!(p.due(t0 + Duration::from_secs(10)), "due at the interval");
+        // None -> Some on a later probe: backend appears, probing stops
+        p.mark_found();
+        assert!(!p.probing());
+        assert!(
+            !p.due(t0 + Duration::from_secs(3600)),
+            "found: never due again"
+        );
+        // after a black-streak teardown the state is re-created due immediately
+        let p = ProbeState::new(10);
+        assert!(p.due(Instant::now()));
+        // reprobe_secs clamped to >= 1
+        assert_eq!(ProbeState::new(0).reprobe_secs, 1);
     }
 
     #[test]

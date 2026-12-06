@@ -150,6 +150,21 @@ pub struct ScreenCfg {
     /// this field, never auto-detected.
     #[serde(default)]
     pub backend: Option<String>,
+    /// DS-189: re-probe the screen backend every this many seconds while none is
+    /// running (boot race: no session bus/KWin yet), default 10.
+    #[serde(default = "default_reprobe_secs")]
+    pub reprobe_secs: u64,
+    /// DS-189: tear down and re-probe after this many consecutive all-black
+    /// stripe frames (backend started too early / wrong backend), default 5.
+    #[serde(default = "default_black_ticks")]
+    pub black_ticks: u32,
+}
+
+fn default_reprobe_secs() -> u64 {
+    10
+}
+fn default_black_ticks() -> u32 {
+    5
 }
 
 fn default_stripe() -> f64 {
@@ -166,6 +181,8 @@ impl Default for ScreenCfg {
             fps: default_screen_fps(),
             width_bands: 0,
             backend: None,
+            reprobe_secs: default_reprobe_secs(),
+            black_ticks: default_black_ticks(),
         }
     }
 }
@@ -433,6 +450,18 @@ impl Config {
                 return Err(format!(
                     "screen.fps {} out of range 1..=60",
                     self.screen.fps
+                ));
+            }
+            if !(1..=3600).contains(&self.screen.reprobe_secs) {
+                return Err(format!(
+                    "screen.reprobe_secs {} out of range 1..=3600",
+                    self.screen.reprobe_secs
+                ));
+            }
+            if !(1..=600).contains(&self.screen.black_ticks) {
+                return Err(format!(
+                    "screen.black_ticks {} out of range 1..=600",
+                    self.screen.black_ticks
                 ));
             }
             if let Some(b) = &self.screen.backend {
