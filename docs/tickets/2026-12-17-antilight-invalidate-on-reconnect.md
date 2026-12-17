@@ -3,7 +3,7 @@
 - **Date:** 2026-12-17
 - **Type:** bugfix (live incident: after a deckstack restart/reboot, base + knobs show the
   device's default rainbow-cycling backlight instead of ambilight colors)
-- **Status: Open**
+- **Status: Implemented (e2be40a6f0389a3980a14f7f27b78f653fbaeab7)**
 
 ## Scope
 
