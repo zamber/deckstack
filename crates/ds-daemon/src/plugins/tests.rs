@@ -232,8 +232,25 @@ fn handshake_happy_path_and_lifecycle_state_exposure() {
     let id = rig.install("good");
     let status = rig.wait_running(&id);
     assert_eq!(status, Status::Running, "{:?}", rig.host.plugin_state(&id));
-    // /plugins/<id> in the state document: status + manifest + stats
-    let plugins = rig.state_get("/plugins");
+    // /plugins/<id> in the state document: status + manifest + stats.
+    // DS-193: the state task publishes the Running transition asynchronously —
+    // poll /plugins until it shows "running" instead of one-shot reading (CI flake:
+    // run 49993728762 observed the stale "installing" right after wait_running).
+    let plugins = {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let v = rig.state_get("/plugins");
+            if v[&id]["status"] == json!("running") {
+                break v;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "poll timeout: /plugins[{id}].status = {}",
+                v[&id]["status"]
+            );
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    };
     assert_eq!(plugins[&id]["status"], json!("running"));
     assert_eq!(plugins[&id]["manifest"]["id"], json!(id));
     assert_eq!(
