@@ -170,3 +170,135 @@ exactly one `control reconnected; re-sending ~19–20 tracked value(s)` line (3 
 `/controls/knobs/0/led` and `/controls/keys/0/brightness` present, no WARN storm
 (non-DEBUG < 30 / 2 min). Redeploy is one command: `cargo build --release -p ds-ambilight` gives
 sha256 7dcbb731… at `target/release/ds-ambilight`.
+
+---
+
+## DS-192 final live verification — 2026-12-17 08:14–08:24 CET — **PASS** (new helper binary loaded; resync after daemon restart proven live)
+
+Authorization for this run: one restart of the helper user unit (`ds-ambilight.service`) plus one
+`deckstack.service` restart (task steps 3 and 5). `salon-deck.service`, timers, stormguard
+and watchdog units were NOT touched. All state checks were read-only (`ds get`); the verify
+agent never wrote `/controls` paths. HEAD at verify time: `da16fc2` (e2be40a code + da16fc2
+evidence of the blocked first attempt; `git pull --ff-only` → already up to date).
+
+Naming note (as above): helper unit `ds-ambilight.service`, binary `target/release/ds-ambilight`, cargo
+package `ds-ambilight`, journal prefix `ds-ambilight:`; daemon unit `deckstack.service` executing
+`/home/catwars/Applications/deckstack-0.1.0/bin/ds-daemon`; `ds` CLI at
+`/home/catwars/Applications/deckstack-0.1.0/bin/ds`.
+
+### 1. Build + tests (08:14:12–08:16:01)
+
+- `cargo test -p ds-ambilight` → **88 passed, 0 failed** (lib 78 in 1.74 s; integration
+  `tests/vdev.rs` 10 in 48.00 s; doc-tests 0) — matches the expected 88, incl. e2be40a's
+  real-daemon integration test (kill daemon, respawn, same offer re-written) and the
+  watchdog-reconnect unit tests.
+- `cargo build --release -p ds-ambilight` → `Finished release profile [optimized] in 4.59 s`
+  (08:15:56→08:16:01).
+  - build output sha256 **`0d169e993e1ffdd7617593bb1c95ba66fd531e0c71fe94bc402d84b42f2cae72`**
+    (12 027 944 B); `strings … | grep -c 're-sending'` = **1** (fix present in the binary;
+    the previously running binary contained 0).
+
+### 2. Deploy helper ONLY (daemon binary untouched at this step)
+
+- Backup taken at 08:14 **before** `cargo build`, while the on-disk binary still equalled
+  the running exe: `cp -p target/release/ds-ambilight target/release/ds-antilight.pre-ds192b-20261217` → sha256
+  **`c25b65f2083033ed7b4eb155814a48adbf99ba8c2b05e392dfe61fb9093c8474`** = `/proc/3596/exe`
+  (the pre-DS-192 helper). All older `.pre-*` backups kept untouched.
+- Install at **2026-12-17T08:16:06+01:00** via cp-to-.new + mv:
+  `cp ds-ambilight ds-ambilight.ds192b-new && sync && mv ds-ambilight.ds192b-new ds-ambilight` → deployed sha256
+  **0d169e99… == build sha** ✓.
+
+### 3. Helper restart — the step the first attempt lacked — 08:16:13
+
+- `systemctl --user restart ds-ambilight.service` rc=0 at **2026-12-17T08:16:13+01:00** →
+  ActiveState=active SubState=running, **MainPID 1366977** (was 3596), **NRestarts=0**,
+  ExecMainStartTimestamp 08:16:13; `/proc/1366977/exe` → `target/release/ds-ambilight` (no longer
+  "(deleted)"), sha256 **0d169e99… == deployed build** ✓ — the DS-192 binary is now actually
+  loaded into the running helper.
+
+### 4. Recovery of the live symptom (pre-restart state: no `/controls/base/led`, no `/controls/knobs/*/led` — bug live)
+
+- First poll at **08:16:25** (12 s after the helper restart): `/controls/base/led` =
+  `brightness: 35, color: #342e2d, mode: static`; knobs 0/1/2 led = `#332928` / `#231d1b` /
+  `#131212` (brightness 36); keys 0..14 brightness 35; dial brightness 35 — all recovered
+  within ~30 s ✓.
+- Ground truth via manual `CaptureActiveScreen` (owner `:1.93` kwin_wayland pid 4239;
+  `busctl --user call :1.93 /org/kde/KWin/ScreenShot2 org.kde.KWin.ScreenShot2 CaptureActiveScreen a{sv}h 1 include-cursor b false 3 3><tmpfile>`;
+  w=3440 h=1440 stride=13760 BGRA→RGB, every 7th px):
+  - 08:16:30 — bottom 10 % (rows 1296..1439) avg RGB (46.7, 42.4, 41.5) = **#2e2a29**;
+    bottom 8 % #312c2b; bottom 5 % #393233; nonzero fraction 1.0000 (DPMS on, real pixels).
+  - 08:16:44 (tight compare) — GT bottom-10 % (46.9, 42.4, 41.4) = **#2e2a29** vs
+    `/controls/base/led` **#342e2d** (52, 46, 45): per-channel Δ ≤ 5.1, same dark-warm
+    class — ballpark match per channel, clearly not the rainbow default ✓.
+  - 08:24:39 (final) — GT bottom-10 % (72.8, 70.1, 69.9) = #484645 vs base/led **#4c484a**
+    (76, 72, 74): Δ ≤ 3.2 per channel ✓.
+
+### 5. DS-192 test — daemon-only restart (helper NOT restarted)
+
+- 08:17:24 daemon backup: `cp -p …/bin/ds-daemon …/bin/ds-daemon.pre-ds192b-20261217` (sha256 **d8a9b536…**);
+  the daemon binary content was not changed by this verification (helper-only deploy).
+- **2026-12-17T08:17:24+01:00** `systemctl --user restart deckstack.service` rc=0 → clean
+  stop ("stopped cleanly (exit 0)", "state committed", 08:17:24.11–25.51), start 08:17:25.52;
+  **MainPID 1370202**, active/running, **NRestarts=0**, `/proc/1370202/exe` sha256
+  **d8a9b536… == on-disk binary** (one transient mid-exec read returned 336ff046…;
+  re-measured twice, stable = d8a9b536…). Control socket listening 08:17:27.125 at
+  **rev=71** (state rev carried over).
+- Helper untouched by the daemon restart: MainPID still **1366977**, NRestarts=0, exe
+  **0d169e99…** ✓ (in-process DS-183 reconnect).
+- Wipe nuance (differs from the naive expectation and from the 07:24 incident): a *clean*
+  `systemctl restart` commits `/run/user/1000/deckstack/state.json` (which contains
+  `controls.base.led`) and the new daemon reloads it (rev=71 carried over), so
+  `/controls/base/led` did **not** go absent on this clean restart — the first poll after
+  socket-up (t=5 s, 08:17:30) already showed it. The wipe happens when the daemon starts
+  without committed state (crash / reboot — `/run` is tmpfs), which is the 07:24 incident.
+  DS-192 covers exactly that: after the socket close the helper re-sent all tracked values
+  (resync line below), so even an empty daemon state is repopulated within ≤ 30 s.
+- Timeline (poll every 5 s, 19 samples, 08:17:25 → 08:18:55):
+
+  | t(s) | time | base/led | knobs/0/led | keys/0/brightness | dial/brightness |
+  |---|---|---|---|---|---|
+  | 0 | 08:17:25 | daemon unreachable (socket down mid-restart, exit 6) | — same — | — same — | — same — |
+  | 5..55 | 08:17:30–08:18:20 | #342e2d b35 (every sample) | #332928 b36 (every sample) | 35 | 35 |
+  | 60..85 | 08:18:25–08:18:50 | #4e4969 b44 (screen content changed) | #513c5d b46 | 45 | 45 |
+  | 90 | 08:18:55 | #352f2d b35 | #342a28 b37 | 35 | 35 |
+
+  No sample with an absent LED path after socket-up; values track the screen content.
+- Resync (the DS-192 event): the daemon close reached the helper at 08:17:25.517
+  (`[WARN] ds-ambilight: placement watcher: connection lost (Some(Protocol("connection closed by daemon"))); reconnecting`);
+  the writer's control socket reconnected at **08:17:47.550146** (DS-183 watchdog, ≤ 30 s
+  after the last round-trip) and logged exactly one line for that event:
+
+  `gru 17 08:17:47.550146 bazzite ds-ambilight[1366977]: [INFO] ds-ambilight: control reconnected; re-sending 20 tracked value(s)`
+
+  (20 = 1 base led + 3 knob leds + 15 keys brightness + 1 dial brightness.) After it,
+  `/controls/base/led`, `/controls/knobs/0/led`, `/controls/keys/0/brightness` and
+  `/controls/dial/brightness` were present with correct screen-derived values at every poll.
+
+### 6. Journal hygiene (helper unit, 2 min after the daemon restart: 08:17:25 → 08:19:25.6)
+
+- total lines **5**, non-DEBUG **5** (< 30 ✓), DEBUG **0**, **WARN 1** (≤ 2 ✓ — the
+  placement-watcher connection-lost line), resync lines **3** in the window — exactly one
+  per control-reconnect event: 08:17:47.550 (the post-restart reconnect), 08:18:18.850,
+  08:19:24.250. The latter two are the pre-existing DS-183 idle watchdog
+  (`WATCHDOG = 30 s` in writer.rs, present already before e2be40a) proactively reconnecting
+  while the screen was static (no write round-trip for 30 s); each such reconnect now also
+  emits the single resync line and re-sends the 20 values once. No per-value logging, no
+  storm: 1 line per event, 20 writes per ~31 s ≈ 0.65 writes/s « write_cap 10/s.
+
+### 7. Stability (DS-190)
+
+- 10 samples of `/controls/base/led` every 3 s, 08:22:28 → 08:22:55: present **10/10**;
+  tracked screen content (#474240 b41 at 08:22:28 → #4f4845 b43 from 08:22:31 on, then
+  steady); no flicker, no absences ✓.
+
+### 8. Verdict
+
+**PASS.** The previously blocked step — loading the new helper binary via the one
+authorized `ds-ambilight.service` restart — unblocked the live test: with e2be40a loaded, the
+daemon-only restart closed the helper's control socket, the helper reconnected and
+re-sent all 20 tracked values exactly once (single info line), `/controls/base/led`,
+`/controls/knobs/*/led` and the brightness paths stayed present and screen-accurate
+throughout, journal hygiene is within limits, and there is no flicker. Rollback (task
+step 8) was not needed: the deployed helper (sha256 0d169e99…, PID 1366977) stays live;
+the daemon binary remains d8a9b536… with backup `ds-daemon.pre-ds192b-20261217` kept; helper backup `ds-antilight.pre-ds192b-20261217`
+kept alongside the older `.pre-*` files.
