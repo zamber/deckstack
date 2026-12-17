@@ -173,6 +173,16 @@ impl WriterInner {
         if let Some(rc) = &mut self.reconnect {
             rc.last_ok = Some(Instant::now());
         }
+        // DS-192: the daemon rebuilds /controls from client writes only, so after a
+        // daemon restart every LED/backlight path is gone until re-written (until
+        // then the device firmware runs its default rainbow animation). Drop the
+        // skip-unchanged cache — `last` plus the DS-190 raw hysteresis `last_raw` —
+        // so the next drain re-sends every tracked value exactly once. One info
+        // line, never per-value (storm rules DS-163..166).
+        let tracked = self.last.len();
+        self.last.clear();
+        self.last_raw.clear();
+        log_info!("ds-antilight: control reconnected; re-sending {tracked} tracked value(s)");
         Ok(())
     }
 
@@ -619,6 +629,14 @@ impl LedWriter {
             rc.last_ok = None;
         }
     }
+
+    /// Test-only: (entries in the skip-unchanged `last` map, entries in the DS-190
+    /// `last_raw` hysteresis map).
+    #[cfg(test)]
+    pub(crate) fn tracked_debug(&self) -> (usize, usize) {
+        let i = self.inner.lock().unwrap();
+        (i.last.len(), i.last_raw.len())
+    }
 }
 
 #[cfg(test)]
@@ -896,6 +914,127 @@ mod tests {
         assert_eq!(fake.stats.subs.load(AOrd::Relaxed), 2, "resubscribed");
     }
 
+    // ---- DS-192: a control reconnect must invalidate the skip-unchanged cache ---
+
+    #[test]
+    fn ds192_unchanged_offer_is_resent_once_after_watchdog_reconnect() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = FakeDaemon::start(tmp.path(), false); // healthy server
+        let w = test_writer(fake.client(), &fake.sock);
+
+        // steady state: first write lands, the unchanged offer is skipped (b)
+        w.offer(plan(Rgb(255, 0, 0)));
+        assert_eq!(w.drain_once().unwrap(), 1);
+        w.offer(plan(Rgb(255, 0, 0)));
+        assert_eq!(
+            w.drain_once().unwrap(),
+            0,
+            "unchanged, no reconnect -> skip"
+        );
+        assert_eq!(fake.stats.sets_ok.load(AOrd::Relaxed), 1);
+        assert_eq!(w.tracked_debug(), (1, 0));
+
+        // simulated outage: the watchdog reconnects on the next drain and clears
+        // the cache, so the SAME offer is re-written (a)
+        w.force_stale();
+        w.offer(plan(Rgb(255, 0, 0)));
+        assert_eq!(
+            w.drain_once().unwrap(),
+            1,
+            "after reconnect the unchanged offer must be re-sent"
+        );
+        assert_eq!(
+            fake.stats.accepts.load(AOrd::Relaxed),
+            2,
+            "watchdog reconnected"
+        );
+        assert_eq!(
+            fake.stats.sets_ok.load(AOrd::Relaxed),
+            2,
+            "value re-written"
+        );
+        assert_eq!(
+            w.tracked_debug(),
+            (1, 0),
+            "cache re-populated by the resend"
+        );
+
+        // the resend happened exactly ONCE: steady-state skip resumes
+        w.offer(plan(Rgb(255, 0, 0)));
+        assert_eq!(w.drain_once().unwrap(), 0);
+        assert_eq!(fake.stats.sets_ok.load(AOrd::Relaxed), 2);
+        assert_eq!(
+            fake.stats.accepts.load(AOrd::Relaxed),
+            2,
+            "no extra reconnect"
+        );
+    }
+
+    #[test]
+    fn ds192_unchanged_offer_is_resent_after_outage_reconnect_mid_drain() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = FakeDaemon::start(tmp.path(), true); // first set dropped: outage
+        let w = test_writer(fake.client(), &fake.sock);
+
+        // the first drain hits the dead connection, reconnects inside
+        // do_reconnect (cache cleared there) and retries the set once
+        w.offer(plan(Rgb(255, 0, 0)));
+        assert_eq!(w.drain_once().unwrap(), 1);
+        assert_eq!(fake.stats.sets_ok.load(AOrd::Relaxed), 1);
+        assert_eq!(fake.stats.accepts.load(AOrd::Relaxed), 2);
+
+        // the daemon "restarted" (its /controls state is empty): the next identical
+        // offer must NOT be skipped — it has to be re-sent
+        w.offer(plan(Rgb(255, 0, 0)));
+        assert_eq!(
+            w.drain_once().unwrap(),
+            1,
+            "unchanged offer after an outage reconnect must be re-written"
+        );
+        assert_eq!(fake.stats.sets_ok.load(AOrd::Relaxed), 2);
+        // exactly once: the following identical offer is skipped again
+        w.offer(plan(Rgb(255, 0, 0)));
+        assert_eq!(w.drain_once().unwrap(), 0);
+        assert_eq!(fake.stats.sets_ok.load(AOrd::Relaxed), 2);
+    }
+
+    #[test]
+    fn ds192_reconnect_clears_last_raw_so_hysteresis_rearms() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = FakeDaemon::start(tmp.path(), false);
+        let w = test_writer(fake.client(), &fake.sock);
+        let bri_plan = |b: u8| FramePlan {
+            leds: vec![],
+            backlights: vec![("/controls/dial/brightness".to_string(), b)],
+            screen_brightness: 50,
+        };
+        // first write: raw 57 -> bucket 55, last_raw = 57 (c: both maps tracked)
+        w.offer(bri_plan(57));
+        assert_eq!(w.drain_once().unwrap(), 1);
+        assert_eq!(w.tracked_debug(), (1, 1));
+
+        // simulated outage + watchdog reconnect: last AND last_raw are cleared
+        w.force_stale();
+        assert_eq!(w.drain_once().unwrap(), 0, "empty slot: nothing to write");
+        assert_eq!(fake.stats.accepts.load(AOrd::Relaxed), 2, "reconnected");
+        assert_eq!(
+            w.tracked_debug(),
+            (0, 0),
+            "last_raw cleared together with last"
+        );
+
+        // hysteresis re-armed: the same raw value is re-written once (not skipped),
+        // then 57/58 oscillation stays inside the margin -> zero writes again
+        w.offer(bri_plan(57));
+        assert_eq!(w.drain_once().unwrap(), 1, "re-sent after reconnect");
+        assert_eq!(fake.stats.sets_ok.load(AOrd::Relaxed), 2);
+        for i in 0..10u8 {
+            w.offer(bri_plan(if i % 2 == 0 { 57 } else { 58 }));
+            assert_eq!(w.drain_once().unwrap(), 0, "hysteresis tick {i}");
+        }
+        assert_eq!(fake.stats.sets_ok.load(AOrd::Relaxed), 2);
+    }
+
     /// Full DS-183 scenario on a private stack: boot a private ds-vdev + a real
     /// ds-daemon child, write through the writer, KILL the daemon (restart scenario),
     /// boot a new daemon on the same data dir, and assert the next drain reconnects
@@ -1006,6 +1145,119 @@ mod tests {
             v2["color"], "#0000ff",
             "blue landed after the restart: {v2}"
         );
+
+        let _ = daemon2.kill();
+        let _ = daemon2.wait();
+    }
+
+    /// DS-192 on a private stack: boot a private ds-vdev + a real ds-daemon, write
+    /// an LED value, KILL the daemon (its /controls state is rebuilt empty on
+    /// restart, so the LED path vanishes), boot a fresh daemon on the same data
+    /// dir, then offer the SAME unchanged plan: the watchdog reconnect must clear
+    /// the skip-unchanged cache and the LED path must be written again. Without
+    /// the DS-192 fix the unchanged offer is skipped and the device keeps its
+    /// default rainbow animation.
+    #[test]
+    fn ds192_led_path_is_rewritten_after_daemon_restart_on_private_vdev() {
+        use std::process::{Command, Stdio};
+        let tmp = tempfile::tempdir().unwrap();
+        let vdev_sock = tmp.path().join("vdev.sock");
+        let _vdev =
+            ds_vdev::VdevServer::start(&vdev_sock, ds_vdev::HubConfig::default()).expect("vdev");
+        let data = tmp.path().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let bin = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/debug/ds-daemon")
+            .canonicalize()
+            .expect("target/debug/ds-daemon must exist (cargo build -p ds-daemon)");
+
+        fn spawn_daemon(bin: &Path, data: &Path, dev: &str) -> std::process::Child {
+            Command::new(bin)
+                .args([
+                    "run",
+                    "--device",
+                    dev,
+                    "--data-dir",
+                    &data.display().to_string(),
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("spawn ds-daemon")
+        }
+
+        fn wait_ready(data: &Path, secs: u64) {
+            let sock = data.join("daemon.sock");
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(secs) {
+                if sock.exists() {
+                    if let Ok(mut c) = ds_client::Client::connect(&sock) {
+                        if c.hello("t").is_ok()
+                            && c.authenticate_token_file(Some(&data.join("token"))).is_ok()
+                            && c.ping().is_ok()
+                        {
+                            return;
+                        }
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            panic!("daemon did not become ready");
+        }
+
+        let dev = format!("virtual:{}", vdev_sock.display());
+        let mut daemon = spawn_daemon(&bin, &data, &dev);
+        wait_ready(&data, 20);
+
+        let sock = data.join("daemon.sock");
+        let token = data.join("token");
+        let client = {
+            let mut c = ds_client::Client::connect(&sock).unwrap();
+            c.hello("ds-antilight-itest").unwrap();
+            c.authenticate_token_file(Some(&token)).unwrap();
+            c
+        };
+        let w = LedWriter::new(client, 0, 4, 15, vec![], 8, 100, 5, 2, 2);
+        w.set_reconnect_ctx(sock.clone(), token.clone());
+
+        // 1) healthy write lands; while the daemon stays up an unchanged offer is
+        //    skipped (the DS-192 bug is that this skip also applied after a restart)
+        w.offer(plan(Rgb(255, 0, 0)));
+        assert_eq!(w.drain_once().unwrap(), 1);
+        w.offer(plan(Rgb(255, 0, 0)));
+        assert_eq!(w.drain_once().unwrap(), 0, "skipped while daemon is up");
+
+        // 2) daemon restart: kill + respawn on the same data dir (state is empty)
+        let _ = daemon.kill();
+        let _ = daemon.wait();
+        let mut daemon2 = spawn_daemon(&bin, &data, &dev);
+        wait_ready(&data, 20);
+
+        // 3) simulated stale connection (the watchdog would fire after 30 s in
+        //    production): reconnect clears the cache, the SAME offer is re-written
+        w.force_stale();
+        w.offer(plan(Rgb(255, 0, 0)));
+        let n = w
+            .drain_once()
+            .expect("drain after daemon restart must reconnect and re-send");
+        assert_eq!(
+            n, 1,
+            "unchanged LED value must be re-written after reconnect"
+        );
+
+        // 4) the LED path is really set again on the fresh daemon
+        let mut check = ds_client::Client::connect(&sock).unwrap();
+        check.hello("t").unwrap();
+        check.authenticate_token_file(Some(&token)).unwrap();
+        let v = check
+            .get("/controls/base/led", None)
+            .unwrap()
+            .get("result")
+            .and_then(|r| r.get("value"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        assert_eq!(v["color"], "#ff0000", "LED path re-written: {v}");
 
         let _ = daemon2.kill();
         let _ = daemon2.wait();

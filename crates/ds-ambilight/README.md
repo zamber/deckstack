@@ -247,6 +247,22 @@ skip unchanged, ≤3 calls). The Rust port keeps the same math and the same
 latest-wins/skip-unchanged/capped-writes discipline, but batches each frame into a
 single transaction and runs off the consumer's event loop.
 
+### Control-socket reconnect and daemon restarts (DS-183, DS-192)
+
+The writer owns its control-socket connection with DS-183 resilience: on an io-like
+error it reconnects (hello + auth + resubscribe), retries the op once, and backs off
+2 s → 30 s on repeated failure (one warn per outage, never per tick); a 30 s watchdog
+proactively re-establishes a connection whose last successful round-trip is stale.
+DS-192 closes the resync gap on top: the daemon rebuilds `/controls` from client
+writes only, so after a **daemon restart every LED/backlight path is gone until
+re-written** — and until then the device firmware runs its built-in default (the
+rainbow-cycling backlight seen after the 2026-12-17 reboot). A successful reconnect
+therefore also clears the writer's skip-unchanged cache (`last` and the DS-190
+`last_raw` hysteresis map), so the next drain re-sends every tracked value exactly
+once — announced with a single info line (`control reconnected; re-sending N
+tracked value(s)`), never per value (storm rules DS-163..166). Config/placement
+changes still force the same resync via `invalidate()`.
+
 ## Tests
 
 - Unit: colour extraction on synthetic JPEG/PNG (solid colour survives JPEG q90,
