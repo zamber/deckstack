@@ -115,13 +115,21 @@ impl LedLane {
     }
 
     /// Install (or clear, with `None`) the live transport the writer sends through.
+    /// DS-195: installing a transport is a (re)connect — bump the generation so the
+    /// writer's dedup cache is cleared and current LED values are re-sent even when
+    /// unchanged (previously `invalidate()` had no caller and a re-plugged module kept
+    /// its firmware default until some value changed).
     pub fn set_transport(&self, t: Option<Arc<dyn Transport>>) {
+        if t.is_some() {
+            self.invalidate();
+        }
         *self.inner.transport.lock().expect("led lane poisoned") = t;
         self.inner.cv.notify_one();
     }
 
-    /// Invalidate the writer's report-dedup cache: call on every (re)connect so the new
-    /// connection is re-sent the current LED values even if unchanged (DS-120 re-push).
+    /// Invalidate the writer's report-dedup cache: the writer clears its per-module
+    /// `last` map on the next batch, so the current values are re-sent even if unchanged
+    /// (DS-120 re-push). Called automatically by [`LedLane::set_transport`] on (re)attach.
     pub fn invalidate(&self) {
         self.inner.generation.fetch_add(1, Ordering::Relaxed);
     }
@@ -182,13 +190,6 @@ fn run_writer(inner: Arc<Inner>) {
         if inner.shutdown.get() {
             return;
         }
-        // a new transport generation means a fresh connection: forget the dedup cache so
-        // the current values are re-sent (DS-120 re-push after a hot-plug reconnect)
-        let gen = inner.generation.load(Ordering::Relaxed);
-        if gen != last_gen {
-            last.clear();
-            last_gen = gen;
-        }
         // Wait until there is something pending AND a transport to send it through. The
         // pending map is drained wholesale: each key holds only the newest value, so a burst
         // of commits collapses to one send per target.
@@ -209,6 +210,16 @@ fn run_writer(inner: Arc<Inner>) {
             }
             std::mem::take(&mut *p).into_iter().collect()
         };
+        // a new transport generation means a fresh connection: forget the dedup cache so
+        // the current values are re-sent (DS-120 re-push after a hot-plug reconnect).
+        // DS-195: checked AFTER the batch wait too — the generation can bump while this
+        // loop is parked in wait_timeout (set_transport on (re)attach), and the pending
+        // batch must still be sent with a cleared cache.
+        let gen = inner.generation.load(Ordering::Relaxed);
+        if gen != last_gen {
+            last.clear();
+            last_gen = gen;
+        }
         let Some(t) = inner.transport.lock().expect("led lane poisoned").clone() else {
             continue;
         };
@@ -427,10 +438,53 @@ mod tests {
     }
 
     #[test]
-    fn latest_wins_replaces_pending_and_the_newest_is_sent() {
+    fn ds195_unchanged_led_value_is_resent_after_transport_reconnect() {
         let (lane, mock, shutdown) = lane_with_mock();
         let writer = lane.clone().spawn_writer();
-        // three rapid colour commits for the same target: only the newest may be sent
+        let push = || DevicePush::State {
+            path: "/controls/base/led".into(),
+            value: json!({"mode": "static", "color": "#112233", "brightness": 100}),
+        };
+        // first send goes out (a full base-LED write = mode + colour + brightness reports)
+        let colour_reports = |m: &Arc<MockTransport>| {
+            m.sent
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(mod_id, b)| mod_id.kind == ModuleKind::Base && b[1] == 0x2D)
+                .count()
+        };
+        lane.submit("led:base".into(), push());
+        assert!(
+            wait_until(Duration::from_secs(2), || colour_reports(&mock) >= 1),
+            "initial value sent"
+        );
+        // identical re-submit while connected: deduped, no new colour report
+        lane.submit("led:base".into(), push());
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(colour_reports(&mock), 1, "dedup holds while connected");
+        // (re)connect: detach, attach a fresh transport, re-submit the SAME value
+        lane.set_transport(None);
+        let mock2 = Arc::new(MockTransport {
+            sent: StdMutex::new(Vec::new()),
+        });
+        let m2 = Arc::clone(&mock2);
+        lane.set_transport(Some(Arc::new(MockTransportArc(m2))));
+        lane.submit("led:base".into(), push());
+        assert!(
+            wait_until(Duration::from_secs(2), || colour_reports(&mock2) >= 1),
+            "DS-195: unchanged value is re-sent to the re-connected module"
+        );
+        shutdown.trigger();
+        writer.join().unwrap();
+    }
+
+    #[test]
+    fn latest_wins_replaces_pending_and_the_newest_is_sent() {
+        let (lane, mock, shutdown) = lane_with_mock();
+        // three rapid colour commits for the same target: only the newest may be sent.
+        // DS-195 hardening: submit BEFORE spawning the writer so the writer cannot wake
+        // mid-burst (pre-existing race — observed failing ~30% under parallel test load).
         for hex in ["#010203", "#040506", "#070809"] {
             lane.submit(
                 "led:knobs".into(),
@@ -440,6 +494,7 @@ mod tests {
                 },
             );
         }
+        let writer = lane.clone().spawn_writer();
         assert!(
             wait_until(Duration::from_secs(2), || lane.sent_count() >= 1),
             "the newest colour reached the wire"
