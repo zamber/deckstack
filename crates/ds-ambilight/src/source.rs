@@ -415,10 +415,15 @@ pub fn detect_backend(
     }
 }
 
-/// DS-191: the full ordered candidate list for (re-)probing, from the same inputs
-/// as [`detect_backend`]. Wayland: kwin → pipewire, and NEVER x11grab (the
-/// XWayland root is black — no fallthrough to it on Wayland). X11 session:
-/// x11grab (with a real DISPLAY). kmsgrab stays explicit-config-only.
+/// DS-191/DS-194: the full ordered candidate list for (re-)probing, from the same
+/// inputs as [`detect_backend`]. DS-194: `kwin_running` (the D-Bus bus-name
+/// ownership probe for `org.kde.KWin.ScreenShot2`) is checked FIRST, regardless
+/// of `session` — it is the real availability check, and it works even when the
+/// systemd user service started without session env (`Session::Other`), so
+/// early-boot starts still find KWin capture. The session only gates the
+/// REMAINING candidates: Wayland → pipewire (NEVER x11grab — the XWayland root
+/// is black), X11 → x11grab with a real DISPLAY. kmsgrab stays
+/// explicit-config-only.
 pub fn candidate_backends(
     session: Session,
     kwin_running: bool,
@@ -426,26 +431,26 @@ pub fn candidate_backends(
     has_display: bool,
 ) -> Vec<ScreenBackend> {
     let has = |name: &str| ffmpeg_inputs.iter().any(|f| f == name);
+    let mut v = Vec::new();
+    // DS-194: KWin capture availability comes from the user bus, not from
+    // session env — push it first for every session (Other included).
+    if kwin_running {
+        v.push(ScreenBackend::KwinScreenshot);
+    }
     match session {
         Session::Wayland => {
-            let mut v = Vec::new();
-            if kwin_running {
-                v.push(ScreenBackend::KwinScreenshot);
-            }
             if has("pipewire") {
                 v.push(ScreenBackend::Pipewire);
             }
-            v
         }
         Session::X11 => {
             if has("x11grab") && has_display {
-                vec![ScreenBackend::X11Grab]
-            } else {
-                Vec::new()
+                v.push(ScreenBackend::X11Grab);
             }
         }
-        Session::Other => Vec::new(),
+        Session::Other => {}
     }
+    v
 }
 
 /// DS-191: pure backend blacklist. A backend that fired the black-streak is
@@ -1844,11 +1849,92 @@ mod tests {
             vec![ScreenBackend::X11Grab]
         );
         assert!(candidate_backends(Session::X11, false, &inputs(&["x11grab"]), false).is_empty());
-        assert!(candidate_backends(Session::Other, true, &inputs(&["pipewire"]), true).is_empty());
+        // DS-194: Other + KWin on the bus -> kwin-screenshot (was empty before)
+        assert_eq!(
+            candidate_backends(Session::Other, true, &inputs(&["pipewire"]), true),
+            vec![ScreenBackend::KwinScreenshot]
+        );
         // Wayland without KWin: pipewire only (no x11grab fallthrough)
         assert_eq!(
             candidate_backends(Session::Wayland, false, &inputs(&["x11grab"]), true),
             Vec::<ScreenBackend>::new()
+        );
+    }
+
+    // DS-194: the KWin bus-name probe is checked FIRST, regardless of session —
+    // a systemd user service started without XDG_SESSION_TYPE/WAYLAND_DISPLAY
+    // (Session::Other) must still find KWin capture, because availability really
+    // comes from the user bus, not from session env.
+
+    #[test]
+    fn ds194_candidate_backends_kwin_regardless_of_session() {
+        use std::time::Instant;
+        // Other + KWin on the bus -> [kwin-screenshot], even with pipewire/x11grab
+        // demuxers and DISPLAY present (session gates only the other candidates)
+        assert_eq!(
+            candidate_backends(
+                Session::Other,
+                true,
+                &inputs(&["pipewire", "x11grab"]),
+                true
+            ),
+            vec![ScreenBackend::KwinScreenshot],
+            "Other + kwin -> kwin (the early-boot fix)"
+        );
+        // Other without KWin -> empty, even with pipewire/x11grab/DISPLAY
+        assert_eq!(
+            candidate_backends(
+                Session::Other,
+                false,
+                &inputs(&["pipewire", "x11grab"]),
+                true
+            ),
+            Vec::<ScreenBackend>::new(),
+            "Other + no kwin -> empty"
+        );
+        // Wayland unchanged: kwin -> pipewire, never x11grab
+        assert_eq!(
+            candidate_backends(
+                Session::Wayland,
+                true,
+                &inputs(&["pipewire", "x11grab"]),
+                true
+            ),
+            vec![ScreenBackend::KwinScreenshot, ScreenBackend::Pipewire]
+        );
+        assert_eq!(
+            candidate_backends(Session::Wayland, false, &inputs(&["pipewire"]), false),
+            vec![ScreenBackend::Pipewire]
+        );
+        assert_eq!(
+            candidate_backends(Session::Wayland, false, &inputs(&["x11grab"]), true),
+            Vec::<ScreenBackend>::new(),
+            "still no x11grab on Wayland"
+        );
+        // X11 unchanged: x11grab with a real DISPLAY; with KWin on the bus kwin
+        // is first (the bus probe wins regardless of session)
+        assert_eq!(
+            candidate_backends(Session::X11, false, &inputs(&["x11grab"]), true),
+            vec![ScreenBackend::X11Grab]
+        );
+        assert_eq!(
+            candidate_backends(Session::X11, false, &inputs(&["x11grab"]), false),
+            Vec::<ScreenBackend>::new()
+        );
+        assert_eq!(
+            candidate_backends(Session::X11, true, &inputs(&["x11grab"]), true),
+            vec![ScreenBackend::KwinScreenshot, ScreenBackend::X11Grab]
+        );
+        // blacklist interplay on Other+kwin: blacklisting kwin leaves nothing
+        let t0 = Instant::now();
+        let ids: Vec<BackendId> = vec![BackendId::Real(ScreenBackend::KwinScreenshot)];
+        let mut bl = Blacklist::new();
+        assert_eq!(bl.eligible(ids.clone(), t0), ids);
+        bl.add(BackendId::Real(ScreenBackend::KwinScreenshot), t0, 300);
+        assert!(
+            bl.eligible(vec![BackendId::Real(ScreenBackend::KwinScreenshot)], t0)
+                .is_empty(),
+            "Other+kwin blacklisted -> no candidates"
         );
     }
 

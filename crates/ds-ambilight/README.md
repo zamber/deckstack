@@ -196,7 +196,9 @@ placement (handy to debug a seating).
   `"screen:DP-1"`); all three share the same reply shape, so one parser serves them.
   (b) other Wayland -> `ffmpeg -f pipewire` when the demuxer exists. (c) X11 session
   -> `ffmpeg -f x11grab`. kmsgrab is only selectable via `screen.backend` (explicit
-  last resort). The XWayland root on KDE Wayland is black, so x11grab is never a
+  last resort). DS-194: KWin capture is detected via the user bus (bus-name
+  ownership of `org.kde.KWin.ScreenShot2`), not via session env, so an early-boot
+  start without `XDG_SESSION_TYPE`/`WAYLAND_DISPLAY` still finds `kwin-screenshot`. The XWayland root on KDE Wayland is black, so x11grab is never a
   Wayland candidate (neither initial nor fallthrough). ffmpeg pipe backends crop
   with `crop=iw:ih*stripe:0:ih*(1-stripe)`; geometry from `wlr-randr`/`xrandr`.
   DS-191 fallthrough: when a running backend yields `screen.black_ticks` consecutive

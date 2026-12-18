@@ -17,8 +17,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// DS-183: watchdog — if the last successful control round-trip is older than this,
-/// the next drain proactively reconnects instead of waiting for a write to fail.
+/// DS-183/DS-194: watchdog — if the last successful control round-trip is older
+/// than this, the next drain first runs one cheap liveness op (`get /meta`); only
+/// when that fails does it proactively reconnect instead of waiting for a write
+/// to fail.
 const WATCHDOG: Duration = Duration::from_secs(30);
 /// DS-183: backoff after a failed reconnect+retry: 2 s, doubling to 30 s max.
 const BACKOFF_MIN: Duration = Duration::from_secs(2);
@@ -231,8 +233,15 @@ impl WriterInner {
         }
     }
 
-    /// DS-183 watchdog: if the last successful control round-trip is older than
-    /// [`WATCHDOG`], proactively reconnect. Cheap when fresh (no I/O).
+    /// DS-183/DS-194 watchdog: if the last successful control round-trip is older
+    /// than [`WATCHDOG`], first prove the connection is still alive with ONE cheap
+    /// liveness op (`get /meta`) through the normal client path. DS-194: while
+    /// idle (every offer skip-unchanged) no round-trips happen, so staleness alone
+    /// does NOT mean the connection is dead — on liveness success `note_ok`
+    /// refreshes `last_ok` and NO reconnect (and no DS-192 cache clear) happens, so
+    /// an idle helper no longer reconnects every WATCHDOG. Only when the liveness
+    /// op fails do we proactively reconnect; a failed reconnect takes the existing
+    /// outage -> backoff path. Cheap when fresh (no I/O).
     fn watchdog(&mut self) {
         if self.reconnect.is_none() || self.in_backoff() {
             return;
@@ -242,13 +251,21 @@ impl WriterInner {
             .as_ref()
             .and_then(|r| r.last_ok)
             .is_none_or(|t| t.elapsed() > WATCHDOG);
-        if stale {
-            if let Err(e) = self.do_reconnect() {
-                self.enter_outage(&e);
-                self.enter_backoff(&e);
-            } else {
-                self.note_ok();
-            }
+        if !stale {
+            return;
+        }
+        // DS-194: one cheap liveness round-trip on the existing connection before
+        // declaring it dead. Success => the connection is fine, just refresh
+        // last_ok (no reconnect, no log, no cache clear).
+        if self.client.get("/meta", None).is_ok() {
+            self.note_ok();
+            return;
+        }
+        if let Err(e) = self.do_reconnect() {
+            self.enter_outage(&e);
+            self.enter_backoff(&e);
+        } else {
+            self.note_ok();
         }
     }
 
@@ -403,8 +420,9 @@ impl LedWriter {
     /// the next drain (the python `ColourWriter` behaves the same way).
     pub fn drain_once(&self) -> Result<usize, String> {
         let mut inner = self.inner.lock().unwrap();
-        // DS-183 watchdog runs on every tick, even with an empty slot: a control
-        // connection idle/stale longer than WATCHDOG is proactively re-established.
+        // DS-183/DS-194 watchdog runs on every tick, even with an empty slot: a
+        // control connection stale longer than WATCHDOG gets one liveness op and
+        // is only proactively re-established when that op fails.
         inner.watchdog();
         let Some(plan) = inner.slot.take() else {
             return Ok(0);
@@ -671,12 +689,23 @@ mod tests {
         auths: AtomicUsize,
         subs: AtomicUsize,
         sets_ok: AtomicUsize,
-        dropped_set: AtomicUsize,
+        gets: AtomicUsize,
+        /// set once the first drop (set or get, per `DropFirst`) was triggered
+        dropped_first: AtomicUsize,
     }
 
-    /// A fake daemon control socket. `drop_first_set` closes the FIRST connection
-    /// when a `set` arrives (no reply) — simulating a daemon restart mid-flight.
-    /// Every later connection answers hello/auth/subscribe/set normally.
+    /// Which op the fake daemon drops on its FIRST occurrence — closing the
+    /// connection without a reply, simulating a dead connection / daemon restart.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum DropFirst {
+        None,
+        Set,
+        Get,
+    }
+
+    /// A fake daemon control socket. `drop_first` closes the connection when the
+    /// FIRST matching `set`/`get` arrives (no reply) — simulating a dead
+    /// connection / daemon restart. Every later connection answers normally.
     struct FakeDaemon {
         sock: std::path::PathBuf,
         stats: Arc<FakeStats>,
@@ -685,7 +714,7 @@ mod tests {
     }
 
     impl FakeDaemon {
-        fn start(dir: &std::path::Path, drop_first_set: bool) -> Self {
+        fn start(dir: &std::path::Path, drop_first: DropFirst) -> Self {
             let sock = dir.join("daemon.sock");
             std::fs::write(
                 dir.join("token"),
@@ -695,7 +724,7 @@ mod tests {
             let listener = UnixListener::bind(&sock).unwrap();
             let stats = Arc::new(FakeStats::default());
             let stop = Arc::new(AtomicUsize::new(0));
-            let (st2, dr) = (stats.clone(), drop_first_set);
+            let (st2, dr) = (stats.clone(), drop_first);
             let stop2 = stop.clone();
             let handle = std::thread::spawn(move || {
                 for stream in listener.incoming() {
@@ -706,7 +735,7 @@ mod tests {
                     st2.accepts.fetch_add(1, AOrd::Relaxed);
                     let st = st2.clone();
                     // one handler thread per connection; the drop-once flag is atomic
-                    // so exactly the FIRST set on the FIRST connection is dropped
+                    // so exactly the FIRST matching op on the FIRST connection is dropped
                     std::thread::spawn(move || {
                         handle_conn(stream, st, dr);
                     });
@@ -739,7 +768,7 @@ mod tests {
         }
     }
 
-    fn handle_conn(mut stream: UnixStream, st: Arc<FakeStats>, drop_first_set: bool) {
+    fn handle_conn(mut stream: UnixStream, st: Arc<FakeStats>, drop_first: DropFirst) {
         let mut reader = BufReader::new(stream.try_clone().unwrap());
         let mut line = String::new();
         loop {
@@ -777,16 +806,24 @@ mod tests {
                     );
                 }
                 "set" => {
-                    if drop_first_set && st.dropped_set.swap(1, AOrd::Relaxed) == 0 {
+                    if drop_first == DropFirst::Set && st.dropped_first.swap(1, AOrd::Relaxed) == 0
+                    {
                         return; // close without replying: the daemon "restarted"
                     }
                     st.sets_ok.fetch_add(1, AOrd::Relaxed);
                     reply(&mut stream, json!({"id": id, "ok": true, "rev": 1}));
                 }
-                "get" => reply(
-                    &mut stream,
-                    json!({"id": id, "ok": true, "result": {"path": "/x", "value": {}}}),
-                ),
+                "get" => {
+                    st.gets.fetch_add(1, AOrd::Relaxed);
+                    if drop_first == DropFirst::Get && st.dropped_first.swap(1, AOrd::Relaxed) == 0
+                    {
+                        return; // DS-194: the watchdog liveness get hits a dead connection
+                    }
+                    reply(
+                        &mut stream,
+                        json!({"id": id, "ok": true, "result": {"path": "/x", "value": {}}}),
+                    )
+                }
                 "ping" => reply(
                     &mut stream,
                     json!({"id": id, "ok": true, "result": {"pong": true}}),
@@ -814,7 +851,7 @@ mod tests {
     #[test]
     fn ds183_reconnects_reauths_resubscribes_and_retries_once() {
         let tmp = tempfile::tempdir().unwrap();
-        let fake = FakeDaemon::start(tmp.path(), true); // drop the first set
+        let fake = FakeDaemon::start(tmp.path(), DropFirst::Set); // drop the first set
         let w = test_writer(fake.client(), &fake.sock);
 
         // first drain: the set hits the dropped connection -> reconnect -> retry once
@@ -897,21 +934,116 @@ mod tests {
     }
 
     #[test]
-    fn ds183_watchdog_proactively_reconnects_a_stale_connection() {
+    fn ds183_watchdog_proactively_reconnects_a_stale_dead_connection() {
         let tmp = tempfile::tempdir().unwrap();
-        let fake = FakeDaemon::start(tmp.path(), false); // healthy server
+        // the FIRST `get` (the DS-194 liveness op) is dropped without a reply:
+        // the connection is really dead, so the watchdog must still reconnect
+        let fake = FakeDaemon::start(tmp.path(), DropFirst::Get);
         let w = test_writer(fake.client(), &fake.sock);
         assert_eq!(fake.stats.accepts.load(AOrd::Relaxed), 1);
 
         w.force_stale(); // last ok round-trip "older than 30 s"
         assert_eq!(w.drain_once().unwrap(), 0, "empty slot: nothing to write");
         assert_eq!(
+            fake.stats.gets.load(AOrd::Relaxed),
+            1,
+            "one liveness get ran"
+        );
+        assert_eq!(
             fake.stats.accepts.load(AOrd::Relaxed),
             2,
-            "watchdog proactively reconnected"
+            "watchdog proactively reconnected after the liveness op failed"
         );
         assert_eq!(fake.stats.auths.load(AOrd::Relaxed), 2, "re-authed");
         assert_eq!(fake.stats.subs.load(AOrd::Relaxed), 2, "resubscribed");
+    }
+
+    // ---- DS-194: a stale-but-HEALTHY connection must NOT reconnect-loop ----
+
+    #[test]
+    fn ds194_watchdog_stale_but_healthy_runs_liveness_get_without_reconnect() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = FakeDaemon::start(tmp.path(), DropFirst::None); // healthy server
+        let w = test_writer(fake.client(), &fake.sock);
+
+        // steady state: first write lands, the unchanged offer is skipped
+        w.offer(plan(Rgb(255, 0, 0)));
+        assert_eq!(w.drain_once().unwrap(), 1);
+        w.offer(plan(Rgb(255, 0, 0)));
+        assert_eq!(w.drain_once().unwrap(), 0, "unchanged, healthy -> skip");
+        assert_eq!(fake.stats.sets_ok.load(AOrd::Relaxed), 1);
+        assert_eq!(w.tracked_debug(), (1, 0));
+
+        // idle + stale (the 30 s watchdog window elapsed with no round-trips):
+        // the watchdog must run ONE liveness get /meta and NOT reconnect
+        w.force_stale();
+        assert_eq!(w.drain_once().unwrap(), 0, "empty slot: nothing to write");
+        assert_eq!(
+            fake.stats.gets.load(AOrd::Relaxed),
+            1,
+            "one liveness get ran"
+        );
+        assert_eq!(
+            fake.stats.accepts.load(AOrd::Relaxed),
+            1,
+            "NO reconnect on a healthy-but-stale connection (DS-194)"
+        );
+        assert_eq!(fake.stats.auths.load(AOrd::Relaxed), 1, "no re-auth");
+        assert_eq!(
+            w.tracked_debug(),
+            (1, 0),
+            "no DS-192 cache clear without a real reconnect"
+        );
+
+        // last_ok was refreshed by note_ok: the next drain runs no liveness op
+        assert_eq!(w.drain_once().unwrap(), 0);
+        assert_eq!(
+            fake.stats.gets.load(AOrd::Relaxed),
+            1,
+            "last_ok refreshed: no second liveness op"
+        );
+
+        // and an unchanged offer is still skipped — no resend, no reconnect loop
+        w.offer(plan(Rgb(255, 0, 0)));
+        assert_eq!(w.drain_once().unwrap(), 0);
+        assert_eq!(fake.stats.sets_ok.load(AOrd::Relaxed), 1);
+        assert_eq!(fake.stats.accepts.load(AOrd::Relaxed), 1);
+    }
+
+    #[test]
+    fn ds194_watchdog_stale_dead_socket_takes_outage_backoff_path() {
+        // server accepts and immediately closes every connection (daemon "down"):
+        // the liveness get fails AND the reconnect fails -> outage + backoff
+        let tmp = tempfile::tempdir().unwrap();
+        let sock = tmp.path().join("daemon.sock");
+        std::fs::write(
+            tmp.path().join("token"),
+            "faketoken0123456789abcdef0123456789abcdef0123456789abcdef0123456789\n",
+        )
+        .unwrap();
+        let listener = UnixListener::bind(&sock).unwrap();
+        let stop = Arc::new(AtomicUsize::new(0));
+        let stop2 = stop.clone();
+        let h = std::thread::spawn(move || {
+            for s in listener.incoming() {
+                if stop2.load(AOrd::Acquire) == 1 {
+                    break;
+                }
+                drop(s); // close instantly
+            }
+        });
+
+        let w = test_writer(fake_client(&sock), &sock);
+        w.force_stale();
+        w.offer(plan(Rgb(1, 2, 3)));
+        assert!(w.drain_once().is_err(), "drain must fail while down");
+        let (outage, in_backoff, remaining) = w.reconnect_debug();
+        assert!(outage, "one outage warn active");
+        assert!(in_backoff, "backoff engaged after the failed reconnect");
+        assert!(remaining.is_some_and(|d| d <= BACKOFF_MAX && d > Duration::ZERO));
+        stop.store(1, AOrd::Release);
+        let _ = UnixStream::connect(&sock);
+        let _ = h.join();
     }
 
     // ---- DS-192: a control reconnect must invalidate the skip-unchanged cache ---
@@ -919,7 +1051,9 @@ mod tests {
     #[test]
     fn ds192_unchanged_offer_is_resent_once_after_watchdog_reconnect() {
         let tmp = tempfile::tempdir().unwrap();
-        let fake = FakeDaemon::start(tmp.path(), false); // healthy server
+        // the first `get` (the DS-194 watchdog liveness op) is dropped: a REAL
+        // outage, so the watchdog reconnects and clears the cache
+        let fake = FakeDaemon::start(tmp.path(), DropFirst::Get);
         let w = test_writer(fake.client(), &fake.sock);
 
         // steady state: first write lands, the unchanged offer is skipped (b)
@@ -973,7 +1107,7 @@ mod tests {
     #[test]
     fn ds192_unchanged_offer_is_resent_after_outage_reconnect_mid_drain() {
         let tmp = tempfile::tempdir().unwrap();
-        let fake = FakeDaemon::start(tmp.path(), true); // first set dropped: outage
+        let fake = FakeDaemon::start(tmp.path(), DropFirst::Set); // first set dropped: outage
         let w = test_writer(fake.client(), &fake.sock);
 
         // the first drain hits the dead connection, reconnects inside
@@ -1001,7 +1135,9 @@ mod tests {
     #[test]
     fn ds192_reconnect_clears_last_raw_so_hysteresis_rearms() {
         let tmp = tempfile::tempdir().unwrap();
-        let fake = FakeDaemon::start(tmp.path(), false);
+        // DS-194: the liveness get is dropped (real outage) so the watchdog
+        // actually reconnects and clears last/last_raw
+        let fake = FakeDaemon::start(tmp.path(), DropFirst::Get);
         let w = test_writer(fake.client(), &fake.sock);
         let bri_plan = |b: u8| FramePlan {
             leds: vec![],
@@ -1265,7 +1401,7 @@ mod tests {
     #[test]
     fn ds187_brightness_noise_writes_nothing_after_the_first() {
         let tmp = tempfile::tempdir().unwrap();
-        let fake = FakeDaemon::start(tmp.path(), false);
+        let fake = FakeDaemon::start(tmp.path(), DropFirst::None);
         let w = test_writer(fake.client(), &fake.sock);
         let bri_plan = |b: u8| FramePlan {
             leds: vec![],
@@ -1304,7 +1440,7 @@ mod tests {
     #[test]
     fn ds190_hysteresis_kills_boundary_oscillation() {
         let tmp = tempfile::tempdir().unwrap();
-        let fake = FakeDaemon::start(tmp.path(), false);
+        let fake = FakeDaemon::start(tmp.path(), DropFirst::None);
         // step 5, min_delta 2, hysteresis 2 (test_writer defaults)
         let w = test_writer(fake.client(), &fake.sock);
         let bri_plan = |b: u8| FramePlan {
