@@ -3,7 +3,7 @@
 - **Date:** 2026-12-18
 - **Type:** bugfix (live incident: after reboot + hub re-plug, base/knobs show the device's
   default color gradient, keys backlight desynced)
-- **Status: Open**
+- **Status: Implemented (b3442b31e859770687a60fab4a1686d331699ba9)**
 
 ## Scope
 
